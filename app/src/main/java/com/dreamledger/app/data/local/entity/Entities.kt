@@ -1,0 +1,103 @@
+package com.dreamledger.app.data.local.entity
+
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+import com.dreamledger.app.domain.model.AccountModel
+import com.dreamledger.app.domain.model.AccountType
+import com.dreamledger.app.domain.model.CategoryModel
+import com.dreamledger.app.domain.model.TransactionType
+
+@Entity(tableName = "accounts")
+data class AccountEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    val type: String,
+    val balanceCents: Long,
+    val creditLimitCents: Long = 0L,
+    val iconKey: String,
+    val accentColorArgb: Long,
+    val sortOrder: Int = 0,
+    val includeInNetWorth: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    fun toModel(): AccountModel = AccountModel(
+        id = id,
+        name = name,
+        type = runCatching { AccountType.valueOf(type) }.getOrDefault(AccountType.EWALLET),
+        balanceCents = balanceCents,
+        creditLimitCents = creditLimitCents,
+        iconKey = iconKey,
+        accentColorArgb = accentColorArgb,
+        sortOrder = sortOrder,
+        includeInNetWorth = includeInNetWorth,
+        createdAt = createdAt
+    )
+}
+
+@Entity(
+    tableName = "categories",
+    indices = [Index(value = ["type", "sortOrder"])]
+)
+data class CategoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    val type: String,
+    val iconKey: String,
+    val colorArgb: Long,
+    val sortOrder: Int = 0,
+    val isSystem: Boolean = true
+) {
+    fun toModel(): CategoryModel = CategoryModel(
+        id = id,
+        name = name,
+        type = runCatching { TransactionType.valueOf(type) }.getOrDefault(TransactionType.EXPENSE),
+        iconKey = iconKey,
+        colorArgb = colorArgb,
+        sortOrder = sortOrder,
+        isSystem = isSystem
+    )
+}
+
+@Entity(
+    tableName = "transactions",
+    foreignKeys = [
+        ForeignKey(
+            entity = AccountEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["accountId"],
+            onDelete = ForeignKey.RESTRICT
+        ),
+        ForeignKey(
+            entity = AccountEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["targetAccountId"],
+            onDelete = ForeignKey.RESTRICT
+        ),
+        ForeignKey(
+            entity = CategoryEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["categoryId"],
+            onDelete = ForeignKey.SET_NULL
+        )
+    ],
+    indices = [
+        Index(value = ["occurredAt"]),
+        Index(value = ["accountId"]),
+        Index(value = ["targetAccountId"]),
+        Index(value = ["categoryId"]),
+        Index(value = ["type", "occurredAt"])
+    ]
+)
+data class TransactionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val type: String,
+    val amountCents: Long,
+    val categoryId: Long?,
+    val accountId: Long,
+    val targetAccountId: Long? = null,
+    val note: String = "",
+    val occurredAt: Long,
+    val createdAt: Long = System.currentTimeMillis()
+)

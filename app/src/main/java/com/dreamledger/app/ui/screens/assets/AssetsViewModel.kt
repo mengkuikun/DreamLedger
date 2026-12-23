@@ -1,0 +1,98 @@
+package com.dreamledger.app.ui.screens.assets
+
+import androidx.compose.runtime.Immutable
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.dreamledger.app.data.preferences.UserPreferencesRepository
+import com.dreamledger.app.data.repository.LedgerRepository
+import com.dreamledger.app.domain.model.AccountType
+import com.dreamledger.app.domain.model.AssetsOverview
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+@Immutable
+data class AssetsUiState(
+    val overview: AssetsOverview = AssetsOverview(
+        netWorthCents = 0L,
+        totalAssetsCents = 0L,
+        totalLiabilitiesCents = 0L,
+        accountCount = 0,
+        groups = emptyList()
+    ),
+    val currencySymbol: String = "¥",
+    val feedbackMessage: String? = null
+)
+
+@HiltViewModel
+class AssetsViewModel @Inject constructor(
+    private val repository: LedgerRepository,
+    preferencesRepository: UserPreferencesRepository
+) : ViewModel() {
+
+    private val feedback = MutableStateFlow<String?>(null)
+
+    val uiState: StateFlow<AssetsUiState> = combine(
+        repository.observeAssetsOverview(),
+        preferencesRepository.preferencesFlow,
+        feedback
+    ) { overview, prefs, msg ->
+        AssetsUiState(
+            overview = overview,
+            currencySymbol = prefs.currencySymbol,
+            feedbackMessage = msg
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = AssetsUiState()
+    )
+
+    fun saveAccount(
+        existingId: Long?,
+        name: String,
+        type: AccountType,
+        balanceCents: Long,
+        iconKey: String,
+        accentColorArgb: Long,
+        includeInNetWorth: Boolean
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                repository.saveAccount(
+                    existingId = existingId,
+                    name = name,
+                    type = type,
+                    balanceCents = balanceCents,
+                    iconKey = iconKey,
+                    accentColorArgb = accentColorArgb,
+                    includeInNetWorth = includeInNetWorth
+                )
+            }.onSuccess {
+                feedback.value = if (existingId == null) "已创建账户「$name」" else "已更新账户「$name」"
+            }.onFailure { err ->
+                feedback.value = err.message ?: "保存账户失败"
+            }
+        }
+    }
+
+    fun deleteAccount(accountId: Long, accountName: String) {
+        viewModelScope.launch {
+            val deleted = repository.deleteAccountIfUnused(accountId)
+            feedback.value = if (deleted) {
+                "已删除账户「$accountName」"
+            } else {
+                "「$accountName」已有历史账单，请先处理相关记录"
+            }
+        }
+    }
+
+    fun consumeFeedback() {
+        feedback.value = null
+    }
+}
