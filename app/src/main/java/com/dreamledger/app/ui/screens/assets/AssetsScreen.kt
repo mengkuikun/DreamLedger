@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -19,7 +20,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,6 +54,7 @@ import com.dreamledger.app.ui.components.kernelsu.HeroStatusCard
 import com.dreamledger.app.ui.components.kernelsu.MetricPairCards
 import com.dreamledger.app.ui.theme.CategoryIconRegistry
 import com.dreamledger.app.ui.theme.LocalDreamColors
+import com.dreamledger.app.ui.util.dreamScrollEndHaptic
 import com.kyant.shapes.Capsule
 import com.kyant.shapes.RoundedRectangle
 import kotlinx.coroutines.delay
@@ -168,7 +172,9 @@ fun AssetsScreen(
         }
 
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .dreamScrollEndHaptic(),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
@@ -347,121 +353,138 @@ private fun AccountEditorDialog(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            TextField(
-                value = name,
-                onValueChange = {
-                    name = it.take(18)
-                    errorMsg = null
-                },
-                label = "账户名称（如 微信钱包、招行卡）",
-                useLabelAsPlaceholder = true,
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                TextField(
+                    value = name,
+                    onValueChange = {
+                        name = it.take(18)
+                        errorMsg = null
+                    },
+                    label = "账户名称（如 微信钱包、招行卡）",
+                    useLabelAsPlaceholder = true,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
 
-            TextField(
-                value = balanceText,
-                onValueChange = {
-                    balanceText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == '-' }.take(14)
-                    errorMsg = null
-                },
-                label = "当前余额（负债可填负数，如 -500）",
-                useLabelAsPlaceholder = true,
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+                TextField(
+                    value = balanceText,
+                    onValueChange = {
+                        balanceText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == '-' }.take(14)
+                        errorMsg = null
+                    },
+                    label = "当前余额（负债可填负数，如 -500）",
+                    useLabelAsPlaceholder = true,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (existing != null) {
+                    Text(
+                        text = "可直接填写当前真实余额进行对账校准，不会影响历史收支统计。",
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        fontSize = 11.sp
+                    )
+                }
 
-            Text(
-                text = "账户类型",
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                fontSize = 12.sp
-            )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(AccountType.entries) { type ->
-                    val active = type == selectedType
-                    Box(
-                        modifier = Modifier
-                            .clip(Capsule())
-                            .background(
-                                if (active) Color(selectedColor).copy(alpha = 0.18f)
-                                else MiuixTheme.colorScheme.surface
+                Text(
+                    text = "账户类型",
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    fontSize = 12.sp
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(AccountType.entries) { type ->
+                        val active = type == selectedType
+                        Box(
+                            modifier = Modifier
+                                .clip(Capsule())
+                                .background(
+                                    if (active) Color(selectedColor).copy(alpha = 0.18f)
+                                    else MiuixTheme.colorScheme.surface
+                                )
+                                .clickable { selectedType = type }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = type.label,
+                                color = if (active) Color(selectedColor) else MiuixTheme.colorScheme.onSurface,
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
                             )
-                            .clickable { selectedType = type }
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
-                    ) {
-                        Text(
-                            text = type.label,
-                            color = if (active) Color(selectedColor) else MiuixTheme.colorScheme.onSurface,
-                            fontSize = 12.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                        }
+                    }
+                }
+
+                Text(
+                    text = "图标与色标",
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    fontSize = 12.sp
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(CategoryIconRegistry.selectableAccountIcons) { (key, _) ->
+                        val active = key == selectedIcon
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedRectangle(12.dp))
+                                .background(
+                                    if (active) Color(selectedColor).copy(alpha = 0.2f)
+                                    else MiuixTheme.colorScheme.surface
+                                )
+                                .clickable { selectedIcon = key },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                painter = painterResource(CategoryIconRegistry.resolve(key)),
+                                contentDescription = null,
+                                tint = if (active) Color(selectedColor) else MiuixTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(CategoryIconRegistry.selectableAccentColors) { argb ->
+                        val active = argb == selectedColor
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(Color(argb))
+                                .then(
+                                    if (active) Modifier.border(2.5.dp, MiuixTheme.colorScheme.onSurface, CircleShape)
+                                    else Modifier
+                                )
+                                .clickable { selectedColor = argb }
                         )
                     }
                 }
-            }
 
-            Text(
-                text = "图标与色标",
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                fontSize = 12.sp
-            )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(CategoryIconRegistry.selectableAccountIcons) { (key, _) ->
-                    val active = key == selectedIcon
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedRectangle(12.dp))
-                            .background(
-                                if (active) Color(selectedColor).copy(alpha = 0.2f)
-                                else MiuixTheme.colorScheme.surface
-                            )
-                            .clickable { selectedIcon = key },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            painter = painterResource(CategoryIconRegistry.resolve(key)),
-                            contentDescription = null,
-                            tint = if (active) Color(selectedColor) else MiuixTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
+                SwitchPreference(
+                    checked = includeInNetWorth,
+                    onCheckedChange = { includeInNetWorth = it },
+                    title = "计入净资产",
+                    insideMargin = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                )
 
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(CategoryIconRegistry.selectableAccentColors) { argb ->
-                    val active = argb == selectedColor
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .background(Color(argb))
-                            .then(
-                                if (active) Modifier.border(2.5.dp, MiuixTheme.colorScheme.onSurface, CircleShape)
-                                else Modifier
-                            )
-                            .clickable { selectedColor = argb }
+                errorMsg?.let {
+                    Text(
+                        text = it,
+                        color = LocalDreamColors.current.expense,
+                        fontSize = 12.sp
                     )
                 }
             }
 
-            SwitchPreference(
-                checked = includeInNetWorth,
-                onCheckedChange = { includeInNetWorth = it },
-                title = "计入净资产",
-                insideMargin = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
-            )
-
-            errorMsg?.let {
-                Text(
-                    text = it,
-                    color = LocalDreamColors.current.expense,
-                    fontSize = 12.sp
-                )
-            }
-
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 46.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (existing != null) {

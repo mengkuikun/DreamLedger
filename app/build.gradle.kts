@@ -100,6 +100,7 @@ dependencies {
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.okhttp)
 
     // Unit Tests
     testImplementation(libs.junit)

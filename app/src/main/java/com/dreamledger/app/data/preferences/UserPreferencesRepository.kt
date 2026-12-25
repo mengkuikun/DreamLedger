@@ -22,6 +22,9 @@ class UserPreferencesRepository @Inject constructor(
         val GLASS_MODE = stringPreferencesKey("glass_mode")
         val HIGH_REFRESH_RATE = booleanPreferencesKey("high_refresh_rate")
         val SHOW_FPS_HUD = booleanPreferencesKey("show_fps_hud")
+        val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
+        val SCROLL_END_HAPTICS_ENABLED = booleanPreferencesKey("scroll_end_haptics_enabled")
+        val VERBOSE_DEBUG_LOG = booleanPreferencesKey("verbose_debug_log")
         val CURRENCY_SYMBOL = stringPreferencesKey("currency_symbol")
     }
 
@@ -35,6 +38,9 @@ class UserPreferencesRepository @Inject constructor(
                 ?: GlassMode.FULL_LIQUID,
             highRefreshRateEnabled = prefs[Keys.HIGH_REFRESH_RATE] ?: true,
             showFpsHud = prefs[Keys.SHOW_FPS_HUD] ?: false,
+            hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
+            scrollEndHapticsEnabled = prefs[Keys.SCROLL_END_HAPTICS_ENABLED] ?: true,
+            verboseDebugLogEnabled = prefs[Keys.VERBOSE_DEBUG_LOG] ?: false,
             currencySymbol = prefs[Keys.CURRENCY_SYMBOL] ?: "¥"
         )
     }
@@ -53,6 +59,18 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setShowFpsHud(enabled: Boolean) {
         dataStore.edit { it[Keys.SHOW_FPS_HUD] = enabled }
+    }
+
+    suspend fun setHapticsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.HAPTICS_ENABLED] = enabled }
+    }
+
+    suspend fun setScrollEndHapticsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.SCROLL_END_HAPTICS_ENABLED] = enabled }
+    }
+
+    suspend fun setVerboseDebugLogEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.VERBOSE_DEBUG_LOG] = enabled }
     }
 
     suspend fun setCurrencySymbol(symbol: String) {

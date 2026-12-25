@@ -75,6 +75,7 @@ class DatabaseSeeder @Inject constructor(
     suspend fun clearAllTransactionsAndResetBalances() {
         database.withTransaction {
             database.transactionDao().deleteAll()
+            database.importBatchDao().deleteAll()
             val accounts = database.accountDao().getAll()
             accounts.forEach { acc ->
                 database.accountDao().update(acc.copy(balanceCents = 0L))

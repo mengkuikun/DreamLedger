@@ -75,4 +75,28 @@ class LedgerStatsCalculatorTest {
         assertEquals("餐饮", stats.categoryStats[0].category.name)
         assertEquals(0.8f, stats.categoryStats[0].percentage, 0.001f)
     }
+
+    @Test
+    fun buildsYearlyStatsSnapshotAcrossTwelveMonths() {
+        val jan = LocalDate.of(2026, 1, 15).atTime(LocalTime.of(12, 0)).atZone(zone).toInstant().toEpochMilli()
+        val dec = epoch(12, 18)
+        val records = listOf(
+            TransactionRecord(1L, TransactionType.EXPENSE, 12000L, food, account, null, "1月聚餐", jan, 0L),
+            TransactionRecord(2L, TransactionType.EXPENSE, 24000L, transit, account, null, "12月高铁", dec, 0L)
+        )
+        val yearly = LedgerStatsCalculator.buildStatsSnapshot(
+            period = StatsPeriod.YEAR,
+            year = 2026,
+            month = 12,
+            type = TransactionType.EXPENSE,
+            records = records,
+            zoneId = zone
+        )
+        assertEquals(36000L, yearly.totalCents)
+        assertEquals(3000L, yearly.averageCents)
+        assertEquals(12, yearly.trendPoints.size)
+        assertEquals(12000L, yearly.trendPoints[0].amountCents)
+        assertEquals(0L, yearly.trendPoints[5].amountCents)
+        assertEquals(24000L, yearly.trendPoints[11].amountCents)
+    }
 }

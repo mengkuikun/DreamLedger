@@ -102,6 +102,10 @@ class LedgerViewModel @Inject constructor(
         selectedMonth.value = YearMonth.now()
     }
 
+    fun selectYearMonth(year: Int, month: Int) {
+        selectedMonth.value = YearMonth.of(year, month)
+    }
+
     fun toggleSearch() {
         val next = !searchActive.value
         searchActive.value = next

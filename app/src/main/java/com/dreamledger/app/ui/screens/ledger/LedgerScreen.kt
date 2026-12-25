@@ -20,6 +20,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +40,8 @@ import com.dreamledger.app.domain.model.DailyTransactionGroup
 import com.dreamledger.app.domain.model.TransactionRecord
 import com.dreamledger.app.domain.model.TransactionType
 import com.dreamledger.app.domain.util.MoneyFormatter
+import com.dreamledger.app.ui.components.calendar.AnimatedPeriodPill
+import com.dreamledger.app.ui.components.calendar.MonthYearPickerDialog
 import com.dreamledger.app.ui.components.kernelsu.CategoryIconBadge
 import com.dreamledger.app.ui.components.kernelsu.DreamSectionCard
 import com.dreamledger.app.ui.components.kernelsu.DreamSectionHeader
@@ -44,8 +49,8 @@ import com.dreamledger.app.ui.components.kernelsu.HeroStatusCard
 import com.dreamledger.app.ui.components.kernelsu.MetricPairCards
 import com.dreamledger.app.ui.theme.CategoryIconRegistry
 import com.dreamledger.app.ui.theme.LocalDreamColors
+import com.dreamledger.app.ui.util.dreamScrollEndHaptic
 import com.kyant.shapes.Capsule
-import com.kyant.shapes.RoundedRectangle
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -66,6 +71,7 @@ fun LedgerScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val dreamColors = LocalDreamColors.current
+    var showMonthPicker by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -73,7 +79,7 @@ fun LedgerScreen(
             .background(MiuixTheme.colorScheme.surface)
             .statusBarsPadding()
     ) {
-        // KernelSU-style crisp top bar with Month selector pill & search toggle
+        // KernelSU-style crisp top bar with unified animated Month picker capsule & search toggle
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -81,26 +87,28 @@ fun LedgerScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text(
                     text = "夢账",
                     color = MiuixTheme.colorScheme.onSurface,
                     fontSize = 26.sp,
                     fontWeight = FontWeight.Bold
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                MonthSwitcherPill(
-                    year = state.selectedYearMonth.year,
-                    month = state.selectedYearMonth.monthValue,
+                AnimatedPeriodPill(
+                    label = "${state.selectedYearMonth.year}年${state.selectedYearMonth.monthValue}月",
+                    sortKey = state.selectedYearMonth.year * 100 + state.selectedYearMonth.monthValue,
                     onPrevious = viewModel::previousMonth,
                     onNext = viewModel::nextMonth,
-                    onReset = viewModel::resetToCurrentMonth
+                    onLabelClick = { showMonthPicker = true }
                 )
             }
 
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(38.dp)
                     .clip(Capsule())
                     .background(MiuixTheme.colorScheme.surfaceContainer)
                     .clickable(onClick = viewModel::toggleSearch),
@@ -113,7 +121,7 @@ fun LedgerScreen(
                     ),
                     contentDescription = "搜索账单",
                     tint = MiuixTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
@@ -138,7 +146,9 @@ fun LedgerScreen(
 
         // Scrollable ledger content that flows cleanly underneath the floating Liquid Glass Dock
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .dreamScrollEndHaptic(),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
@@ -208,7 +218,7 @@ fun LedgerScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "点击右下角液态玻璃「+」按钮，轻松记一笔",
+                                text = "单击右下角「+」记一笔，长按可用口语一句话批量记账",
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 fontSize = 13.sp
                             )
@@ -230,70 +240,15 @@ fun LedgerScreen(
             }
         }
     }
-}
 
-@Composable
-private fun MonthSwitcherPill(
-    year: Int,
-    month: Int,
-    onPrevious: () -> Unit,
-    onNext: () -> Unit,
-    onReset: () -> Unit
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(26.dp)
-                .clip(Capsule())
-                .background(MiuixTheme.colorScheme.surfaceContainer)
-                .clickable(onClick = onPrevious),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                painter = painterResource(LucideR.drawable.lucide_ic_chevron_left),
-                contentDescription = "上个月",
-                tint = MiuixTheme.colorScheme.onSurface,
-                modifier = Modifier.size(14.dp)
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .clip(Capsule())
-                .background(MiuixTheme.colorScheme.surfaceContainer)
-                .clickable(onClick = onReset)
-                .padding(horizontal = 10.dp, vertical = 4.dp)
-        ) {
-            Text(
-                text = "${year}年${month}月",
-                color = MiuixTheme.colorScheme.onSurface,
-                style = TextStyle(
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    fontFeatureSettings = "tnum"
-                )
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .size(26.dp)
-                .clip(Capsule())
-                .background(MiuixTheme.colorScheme.surfaceContainer)
-                .clickable(onClick = onNext),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                painter = painterResource(LucideR.drawable.lucide_ic_chevron_right),
-                contentDescription = "下个月",
-                tint = MiuixTheme.colorScheme.onSurface,
-                modifier = Modifier.size(14.dp)
-            )
-        }
-    }
+    MonthYearPickerDialog(
+        show = showMonthPicker,
+        initialYear = state.selectedYearMonth.year,
+        initialMonth = state.selectedYearMonth.monthValue,
+        yearOnly = false,
+        onDismiss = { showMonthPicker = false },
+        onConfirm = { y, m -> viewModel.selectYearMonth(y, m) }
+    )
 }
 
 @Composable

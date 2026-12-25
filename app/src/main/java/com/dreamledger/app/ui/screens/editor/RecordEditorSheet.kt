@@ -3,14 +3,17 @@ package com.dreamledger.app.ui.screens.editor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,7 +23,10 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,10 +36,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -45,6 +55,7 @@ import com.dreamledger.app.domain.model.CategoryModel
 import com.dreamledger.app.domain.model.TransactionType
 import com.dreamledger.app.domain.util.AmountExpressionEvaluator
 import com.dreamledger.app.domain.util.MoneyFormatter
+import com.dreamledger.app.ui.components.calendar.DreamCalendarPickerDialog
 import com.dreamledger.app.ui.theme.CategoryIconRegistry
 import com.dreamledger.app.ui.theme.LocalDreamColors
 import com.kyant.shapes.Capsule
@@ -72,9 +83,32 @@ fun RecordEditorSheet(
     onDismiss: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val batchState by viewModel.naturalBatchState.collectAsStateWithLifecycle()
+    val isBatchPreviewEdit = batchState.editingBatchItemId != null
     val dreamColors = LocalDreamColors.current
     val haptic = LocalHapticFeedback.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    var wasImeVisible by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+
+    val clearNoteFocus: () -> Unit = {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+
+    // Automatically remove blinking cursor when user dismisses system keyboard via Back gesture
+    LaunchedEffect(imeVisible) {
+        if (wasImeVisible && !imeVisible) {
+            focusManager.clearFocus(force = true)
+        }
+        wasImeVisible = imeVisible
+    }
+    LaunchedEffect(show) {
+        if (!show) clearNoteFocus()
+    }
 
     val tabs = remember { listOf("支出", "收入", "转账") }
     val selectedTabIndex = when (state.draft.type) {
@@ -91,7 +125,11 @@ fun RecordEditorSheet(
 
     OverlayBottomSheet(
         show = show,
-        title = if (state.draft.editingId == null) "记一笔" else "编辑账单",
+        title = when {
+            isBatchPreviewEdit -> "微调预览账单"
+            state.draft.editingId == null -> "记一笔"
+            else -> "编辑账单"
+        },
         endAction = {
             if (state.draft.editingId != null) {
                 Box(
@@ -99,7 +137,10 @@ fun RecordEditorSheet(
                         .size(34.dp)
                         .clip(Capsule())
                         .background(dreamColors.expenseContainer)
-                        .clickable { showDeleteConfirm = true },
+                        .clickable {
+                            clearNoteFocus()
+                            showDeleteConfirm = true
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -111,12 +152,19 @@ fun RecordEditorSheet(
                 }
             }
         },
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            clearNoteFocus()
+            onDismiss()
+        },
         insideMargin = DpSize(16.dp, 0.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { clearNoteFocus() }
                 .navigationBarsPadding()
                 .padding(bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -125,6 +173,7 @@ fun RecordEditorSheet(
                 tabs = tabs,
                 selectedTabIndex = selectedTabIndex,
                 onTabSelected = { idx ->
+                    clearNoteFocus()
                     val nextType = when (idx) {
                         0 -> TransactionType.EXPENSE
                         1 -> TransactionType.INCOME
@@ -140,6 +189,10 @@ fun RecordEditorSheet(
                     .fillMaxWidth()
                     .clip(RoundedRectangle(16.dp))
                     .background(MiuixTheme.colorScheme.surface)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { clearNoteFocus() }
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 Row(
@@ -183,14 +236,21 @@ fun RecordEditorSheet(
                     fromAccountId = state.draft.selectedAccountId,
                     toAccountId = state.draft.selectedTargetAccountId,
                     currencySymbol = state.currencySymbol,
-                    onSelectFrom = viewModel::selectAccount,
-                    onSelectTo = viewModel::selectTargetAccount
+                    onSelectFrom = {
+                        clearNoteFocus()
+                        viewModel.selectAccount(it)
+                    },
+                    onSelectTo = {
+                        clearNoteFocus()
+                        viewModel.selectTargetAccount(it)
+                    }
                 )
             } else {
                 CategorySelectorGrid(
                     categories = state.activeCategories,
                     selectedId = state.draft.selectedCategoryId,
                     onSelect = {
+                        clearNoteFocus()
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         viewModel.selectCategory(it)
                     }
@@ -202,7 +262,10 @@ fun RecordEditorSheet(
                 AccountPickerStrip(
                     accounts = state.accounts,
                     selectedId = state.draft.selectedAccountId,
-                    onSelect = viewModel::selectAccount
+                    onSelect = {
+                        clearNoteFocus()
+                        viewModel.selectAccount(it)
+                    }
                 )
             }
 
@@ -213,6 +276,7 @@ fun RecordEditorSheet(
             ) {
                 QuickDateChip(
                     occurredAt = state.draft.occurredAt,
+                    onOpenPicker = clearNoteFocus,
                     onCycleDate = { nextEpoch -> viewModel.updateOccurredAt(nextEpoch) }
                 )
                 TextField(
@@ -221,6 +285,8 @@ fun RecordEditorSheet(
                     label = "添加备注（可选）",
                     useLabelAsPlaceholder = true,
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { clearNoteFocus() }),
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -239,16 +305,25 @@ fun RecordEditorSheet(
                 hasPendingExpression = AmountExpressionEvaluator.hasPendingOperator(state.draft.expression),
                 isSaving = state.draft.isSaving,
                 onInput = { token ->
+                    clearNoteFocus()
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     viewModel.onKeypadInput(token)
                 },
                 onBackspace = {
+                    clearNoteFocus()
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     viewModel.onKeypadBackspace()
                 },
-                onClear = viewModel::onKeypadClear,
-                onEvaluate = viewModel::evaluateExpressionInPlace,
+                onClear = {
+                    clearNoteFocus()
+                    viewModel.onKeypadClear()
+                },
+                onEvaluate = {
+                    clearNoteFocus()
+                    viewModel.evaluateExpressionInPlace()
+                },
                 onConfirm = {
+                    clearNoteFocus()
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     viewModel.submit(onSaved = onDismiss)
                 }
@@ -431,11 +506,14 @@ private fun TransferAccountSelector(
 @Composable
 private fun QuickDateChip(
     occurredAt: Long,
+    onOpenPicker: () -> Unit,
     onCycleDate: (Long) -> Unit
 ) {
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
     val selectedDate = Instant.ofEpochMilli(occurredAt).atZone(zone).toLocalDate()
+    var showCalendar by remember { mutableStateOf(false) }
+
     val label = when (selectedDate) {
         today -> "今天"
         today.minusDays(1) -> "昨天"
@@ -448,14 +526,8 @@ private fun QuickDateChip(
             .clip(RoundedRectangle(14.dp))
             .background(MiuixTheme.colorScheme.surface)
             .clickable {
-                // Quick 1-tap cycle: 今天 -> 昨天 -> 前天 -> 今天
-                val nextDate = when (selectedDate) {
-                    today -> today.minusDays(1)
-                    today.minusDays(1) -> today.minusDays(2)
-                    else -> today
-                }
-                val time = Instant.ofEpochMilli(occurredAt).atZone(zone).toLocalTime()
-                onCycleDate(nextDate.atTime(time).atZone(zone).toInstant().toEpochMilli())
+                onOpenPicker()
+                showCalendar = true
             }
             .padding(horizontal = 12.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -463,7 +535,7 @@ private fun QuickDateChip(
     ) {
         Icon(
             painter = painterResource(LucideR.drawable.lucide_ic_calendar),
-            contentDescription = "日期",
+            contentDescription = "选择日期",
             tint = LocalDreamColors.current.accentBlue,
             modifier = Modifier.size(15.dp)
         )
@@ -474,6 +546,16 @@ private fun QuickDateChip(
             fontWeight = FontWeight.Medium
         )
     }
+
+    DreamCalendarPickerDialog(
+        show = showCalendar,
+        initialDate = selectedDate,
+        onDismiss = { showCalendar = false },
+        onConfirm = { pickedDate ->
+            val time = Instant.ofEpochMilli(occurredAt).atZone(zone).toLocalTime()
+            onCycleDate(pickedDate.atTime(time).atZone(zone).toInstant().toEpochMilli())
+        }
+    )
 }
 
 @Composable

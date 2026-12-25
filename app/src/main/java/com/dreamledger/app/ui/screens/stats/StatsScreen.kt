@@ -1,7 +1,6 @@
 package com.dreamledger.app.ui.screens.stats
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,16 +15,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,14 +41,16 @@ import com.dreamledger.app.domain.model.StatsPeriod
 import com.dreamledger.app.domain.model.TransactionType
 import com.dreamledger.app.domain.model.TrendPoint
 import com.dreamledger.app.domain.util.MoneyFormatter
+import com.dreamledger.app.ui.components.calendar.AnimatedPeriodPill
+import com.dreamledger.app.ui.components.calendar.MonthYearPickerDialog
 import com.dreamledger.app.ui.components.kernelsu.CategoryIconBadge
 import com.dreamledger.app.ui.components.kernelsu.DreamSectionCard
 import com.dreamledger.app.ui.components.kernelsu.DreamSectionHeader
 import com.dreamledger.app.ui.components.kernelsu.MetricPairCards
 import com.dreamledger.app.ui.theme.CategoryIconRegistry
 import com.dreamledger.app.ui.theme.LocalDreamColors
+import com.dreamledger.app.ui.util.dreamScrollEndHaptic
 import com.kyant.shapes.Capsule
-import com.kyant.shapes.RoundedRectangle
 import com.patrykandpatrick.vico.compose.cartesian.CartesianChartHost
 import com.patrykandpatrick.vico.compose.cartesian.axis.HorizontalAxis
 import com.patrykandpatrick.vico.compose.cartesian.axis.VerticalAxis
@@ -70,7 +74,6 @@ import com.patrykandpatrick.vico.compose.pie.data.PieChartModelProducer
 import com.patrykandpatrick.vico.compose.pie.data.pieModel
 import com.patrykandpatrick.vico.compose.pie.rememberPieChart
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
-import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.TabRowWithContour
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -86,10 +89,15 @@ fun StatsScreen(
     val dreamColors = LocalDreamColors.current
     val isExpense = state.selectedType == TransactionType.EXPENSE
     val accentColor = if (isExpense) dreamColors.expense else dreamColors.income
+    var showPeriodPicker by remember { mutableStateOf(false) }
 
     val periodLabel = when (state.period) {
         StatsPeriod.MONTH -> "${state.year}年${state.month}月"
         StatsPeriod.YEAR -> "${state.year}年"
+    }
+    val periodSortKey = when (state.period) {
+        StatsPeriod.MONTH -> state.year * 100 + state.month
+        StatsPeriod.YEAR -> state.year
     }
 
     Column(
@@ -112,58 +120,13 @@ fun StatsScreen(
                 fontWeight = FontWeight.Bold
             )
 
-            // Period navigation capsule
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(Capsule())
-                        .background(MiuixTheme.colorScheme.surfaceContainer)
-                        .clickable { viewModel.stepPeriod(-1L) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        painter = painterResource(LucideR.drawable.lucide_ic_chevron_left),
-                        contentDescription = "上一周期",
-                        tint = MiuixTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(Capsule())
-                        .background(MiuixTheme.colorScheme.surfaceContainer)
-                        .padding(horizontal = 12.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = periodLabel,
-                        color = MiuixTheme.colorScheme.onSurface,
-                        style = TextStyle(
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFeatureSettings = "tnum"
-                        )
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(Capsule())
-                        .background(MiuixTheme.colorScheme.surfaceContainer)
-                        .clickable { viewModel.stepPeriod(1L) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        painter = painterResource(LucideR.drawable.lucide_ic_chevron_right),
-                        contentDescription = "下一周期",
-                        tint = MiuixTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-            }
+            AnimatedPeriodPill(
+                label = periodLabel,
+                sortKey = periodSortKey,
+                onPrevious = { viewModel.stepPeriod(-1L) },
+                onNext = { viewModel.stepPeriod(1L) },
+                onLabelClick = { showPeriodPicker = true }
+            )
         }
 
         // Compact dual selector: Expense/Income + Month/Year
@@ -193,7 +156,9 @@ fun StatsScreen(
         }
 
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .dreamScrollEndHaptic(),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
@@ -223,15 +188,27 @@ fun StatsScreen(
                         trailingText = periodLabel
                     )
                     DreamSectionCard(insideMargin = PaddingValues(16.dp)) {
-                        if (state.snapshot.totalCents <= 0L) {
+                        if (state.snapshot.totalCents <= 0L || state.snapshot.trendPoints.isEmpty()) {
                             EmptyChartPlaceholder(text = "当前周期暂无${if (isExpense) "支出" else "收入"}趋势数据")
                         } else {
-                            TrendVicoChart(
-                                period = state.period,
-                                points = state.snapshot.trendPoints,
-                                accentColor = accentColor,
-                                currencySymbol = state.currencySymbol
-                            )
+                            // CRITICAL: key(state.snapshot.period) forces Vico's CartesianChartHost
+                            // to cleanly dispose its remembered Line/Column DrawingModel state when
+                            // switching between MONTH (LineCartesianLayer) and YEAR (ColumnCartesianLayer).
+                            key(state.snapshot.period) {
+                                if (state.snapshot.period == StatsPeriod.MONTH) {
+                                    MonthlyLineTrendChart(
+                                        points = state.snapshot.trendPoints,
+                                        accentColor = accentColor,
+                                        currencySymbol = state.currencySymbol
+                                    )
+                                } else {
+                                    YearlyColumnTrendChart(
+                                        points = state.snapshot.trendPoints,
+                                        accentColor = accentColor,
+                                        currencySymbol = state.currencySymbol
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -278,28 +255,36 @@ fun StatsScreen(
             }
         }
     }
+
+    MonthYearPickerDialog(
+        show = showPeriodPicker,
+        initialYear = state.year,
+        initialMonth = state.month,
+        yearOnly = state.period == StatsPeriod.YEAR,
+        onDismiss = { showPeriodPicker = false },
+        onConfirm = { y, m ->
+            if (state.period == StatsPeriod.YEAR) {
+                viewModel.selectYear(y)
+            } else {
+                viewModel.selectYearMonth(y, m)
+            }
+        }
+    )
 }
 
 @Composable
-private fun TrendVicoChart(
-    period: StatsPeriod,
+private fun MonthlyLineTrendChart(
     points: List<TrendPoint>,
     accentColor: Color,
     currencySymbol: String
 ) {
-    val modelProducer = remember(period) { CartesianChartModelProducer() }
-    val valuesYuan = remember(points) {
-        points.map { it.amountCents / 100.0 }
-    }
+    val modelProducer = remember { CartesianChartModelProducer() }
+    val valuesYuan = remember(points) { points.map { it.amountCents / 100.0 } }
 
-    LaunchedEffect(period, valuesYuan) {
+    LaunchedEffect(valuesYuan) {
         if (valuesYuan.isNotEmpty()) {
             modelProducer.runTransaction {
-                if (period == StatsPeriod.MONTH) {
-                    lineModel { series(valuesYuan) }
-                } else {
-                    columnModel { series(valuesYuan) }
-                }
+                lineModel { series(valuesYuan) }
             }
         }
     }
@@ -318,11 +303,8 @@ private fun TrendVicoChart(
         thickness = 0.6.dp
     )
 
-    val bottomFormatter = remember(period) {
-        CartesianValueFormatter { _, x, _ ->
-            val idx = x.toInt() + 1
-            if (period == StatsPeriod.MONTH) "${idx}日" else "${idx}月"
-        }
+    val bottomFormatter = remember {
+        CartesianValueFormatter { _, x, _ -> "${x.toInt() + 1}日" }
     }
     val startFormatter = remember(currencySymbol) {
         CartesianValueFormatter { _, y, _ ->
@@ -330,69 +312,118 @@ private fun TrendVicoChart(
         }
     }
 
-    val chart = if (period == StatsPeriod.MONTH) {
-        val lineLayer = rememberLineCartesianLayer(
-            lineProvider = LineCartesianLayer.LineProvider.series(
-                LineCartesianLayer.Line(
-                    fill = LineCartesianLayer.LineFill.single(Fill(accentColor)),
-                    areaFill = LineCartesianLayer.AreaFill.single(
-                        Fill(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    accentColor.copy(alpha = 0.28f),
-                                    accentColor.copy(alpha = 0.01f)
-                                )
+    val lineLayer = rememberLineCartesianLayer(
+        lineProvider = LineCartesianLayer.LineProvider.series(
+            LineCartesianLayer.Line(
+                fill = LineCartesianLayer.LineFill.single(Fill(accentColor)),
+                areaFill = LineCartesianLayer.AreaFill.single(
+                    Fill(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                accentColor.copy(alpha = 0.28f),
+                                accentColor.copy(alpha = 0.01f)
                             )
                         )
                     )
                 )
             )
         )
-        rememberCartesianChart(
-            lineLayer,
-            startAxis = VerticalAxis.rememberStart(
-                label = axisLabel,
-                line = null,
-                tick = null,
-                guideline = guideline,
-                valueFormatter = startFormatter
-            ),
-            bottomAxis = HorizontalAxis.rememberBottom(
-                label = axisLabel,
-                line = null,
-                tick = null,
-                guideline = null,
-                valueFormatter = bottomFormatter
-            )
+    )
+
+    val chart = rememberCartesianChart(
+        lineLayer,
+        startAxis = VerticalAxis.rememberStart(
+            label = axisLabel,
+            line = null,
+            tick = null,
+            guideline = guideline,
+            valueFormatter = startFormatter
+        ),
+        bottomAxis = HorizontalAxis.rememberBottom(
+            label = axisLabel,
+            line = null,
+            tick = null,
+            guideline = null,
+            valueFormatter = bottomFormatter
         )
-    } else {
-        val columnLayer = rememberColumnCartesianLayer(
-            columnProvider = ColumnCartesianLayer.ColumnProvider.series(
-                LineComponent(
-                    fill = Fill(accentColor),
-                    thickness = 12.dp,
-                    shape = RoundedRectangle(5.dp)
-                )
-            )
-        )
-        rememberCartesianChart(
-            columnLayer,
-            startAxis = VerticalAxis.rememberStart(
-                label = axisLabel,
-                line = null,
-                tick = null,
-                guideline = guideline,
-                valueFormatter = startFormatter
-            ),
-            bottomAxis = HorizontalAxis.rememberBottom(
-                label = axisLabel,
-                line = null,
-                tick = null,
-                guideline = null,
-                valueFormatter = bottomFormatter
-            )
-        )
+    )
+
+    CartesianChartHost(
+        chart = chart,
+        modelProducer = modelProducer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(210.dp)
+    )
+}
+
+@Composable
+private fun YearlyColumnTrendChart(
+    points: List<TrendPoint>,
+    accentColor: Color,
+    currencySymbol: String
+) {
+    val modelProducer = remember { CartesianChartModelProducer() }
+    val valuesYuan = remember(points) { points.map { it.amountCents / 100.0 } }
+
+    LaunchedEffect(valuesYuan) {
+        if (valuesYuan.isNotEmpty()) {
+            modelProducer.runTransaction {
+                columnModel { series(valuesYuan) }
+            }
+        }
     }
+
+    val labelColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
+    val gridColor = MiuixTheme.colorScheme.dividerLine
+    val axisLabel = rememberAxisLabelComponent(
+        style = TextStyle(
+            color = labelColor,
+            fontSize = 10.sp,
+            fontFeatureSettings = "tnum"
+        )
+    )
+    val guideline = rememberAxisGuidelineComponent(
+        fill = Fill(gridColor.copy(alpha = 0.45f)),
+        thickness = 0.6.dp
+    )
+
+    val bottomFormatter = remember {
+        CartesianValueFormatter { _, x, _ -> "${(x.toInt() + 1).coerceIn(1, 12)}月" }
+    }
+    val startFormatter = remember(currencySymbol) {
+        CartesianValueFormatter { _, y, _ ->
+            MoneyFormatter.formatCompactCents((y * 100.0).toLong(), currencySymbol)
+        }
+    }
+
+    val columnLayer = rememberColumnCartesianLayer(
+        columnProvider = ColumnCartesianLayer.ColumnProvider.series(
+            LineComponent(
+                fill = Fill(accentColor),
+                thickness = 12.dp,
+                shape = RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp)
+            )
+        )
+    )
+
+    val chart = rememberCartesianChart(
+        columnLayer,
+        startAxis = VerticalAxis.rememberStart(
+            label = axisLabel,
+            line = null,
+            tick = null,
+            guideline = guideline,
+            valueFormatter = startFormatter
+        ),
+        bottomAxis = HorizontalAxis.rememberBottom(
+            label = axisLabel,
+            line = null,
+            tick = null,
+            guideline = null,
+            valueFormatter = bottomFormatter
+        )
+    )
 
     CartesianChartHost(
         chart = chart,

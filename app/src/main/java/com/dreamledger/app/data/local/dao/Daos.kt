@@ -7,6 +7,8 @@ import androidx.room.Query
 import androidx.room.Update
 import com.dreamledger.app.data.local.entity.AccountEntity
 import com.dreamledger.app.data.local.entity.CategoryEntity
+import com.dreamledger.app.data.local.entity.ImportBatchEntity
+import com.dreamledger.app.data.local.entity.MerchantRuleEntity
 import com.dreamledger.app.data.local.entity.TransactionEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -78,11 +80,20 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): TransactionEntity?
 
+    @Query("SELECT * FROM transactions WHERE importBatchId = :batchId")
+    suspend fun getByBatchId(batchId: String): List<TransactionEntity>
+
+    @Query("SELECT externalTxKey FROM transactions WHERE externalTxKey IS NOT NULL")
+    suspend fun getAllExternalTxKeys(): List<String>
+
     @Query("SELECT COUNT(*) FROM transactions WHERE accountId = :accountId OR targetAccountId = :accountId")
     suspend fun countForAccount(accountId: Long): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: TransactionEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(entity: TransactionEntity): Long
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(entities: List<TransactionEntity>)
@@ -93,6 +104,45 @@ interface TransactionDao {
     @Query("DELETE FROM transactions WHERE id = :id")
     suspend fun deleteById(id: Long)
 
+    @Query("DELETE FROM transactions WHERE importBatchId = :batchId")
+    suspend fun deleteByBatchId(batchId: String)
+
     @Query("DELETE FROM transactions")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface ImportBatchDao {
+    @Query("SELECT * FROM import_batches ORDER BY importedAt DESC")
+    fun observeAll(): Flow<List<ImportBatchEntity>>
+
+    @Query("SELECT * FROM import_batches ORDER BY importedAt DESC")
+    suspend fun getAll(): List<ImportBatchEntity>
+
+    @Query("SELECT * FROM import_batches WHERE batchId = :batchId LIMIT 1")
+    suspend fun getById(batchId: String): ImportBatchEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: ImportBatchEntity)
+
+    @Query("DELETE FROM import_batches WHERE batchId = :batchId")
+    suspend fun deleteById(batchId: String)
+
+    @Query("DELETE FROM import_batches")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface MerchantRuleDao {
+    @Query("SELECT * FROM merchant_rules ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<MerchantRuleEntity>>
+
+    @Query("SELECT * FROM merchant_rules")
+    suspend fun getAll(): List<MerchantRuleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(rules: List<MerchantRuleEntity>)
+
+    @Query("DELETE FROM merchant_rules")
     suspend fun deleteAll()
 }

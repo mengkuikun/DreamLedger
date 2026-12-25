@@ -60,7 +60,9 @@ data class BackupTransaction(
     val targetAccountId: Long? = null,
     val note: String = "",
     val occurredAt: Long,
-    val createdAt: Long = 0L
+    val createdAt: Long = 0L,
+    val importBatchId: String? = null,
+    val externalTxKey: String? = null
 )
 
 object BackupSerializer {
@@ -121,7 +123,9 @@ class BackupManager @Inject constructor(
                 targetAccountId = it.targetAccountId,
                 note = it.note,
                 occurredAt = it.occurredAt,
-                createdAt = it.createdAt
+                createdAt = it.createdAt,
+                importBatchId = it.importBatchId,
+                externalTxKey = it.externalTxKey
             )
         }
         BackupSerializer.encode(
@@ -164,12 +168,15 @@ class BackupManager @Inject constructor(
                 isSystem = it.isSystem
             )
         }
+        val seenExternalKeys = HashSet<String>()
         val transactions = payload.transactions
             .filter { tx ->
                 tx.accountId in validAccountIds &&
                     (tx.targetAccountId == null || tx.targetAccountId in validAccountIds)
             }
             .map { tx ->
+                val safeExternalKey = tx.externalTxKey
+                    ?.takeIf { it.isNotBlank() && seenExternalKeys.add(it) }
                 TransactionEntity(
                     id = tx.id,
                     type = tx.type,
@@ -179,12 +186,15 @@ class BackupManager @Inject constructor(
                     targetAccountId = tx.targetAccountId,
                     note = tx.note,
                     occurredAt = tx.occurredAt,
-                    createdAt = tx.createdAt
+                    createdAt = tx.createdAt,
+                    importBatchId = tx.importBatchId,
+                    externalTxKey = safeExternalKey
                 )
             }
 
         database.withTransaction {
             database.transactionDao().deleteAll()
+            database.importBatchDao().deleteAll()
             database.categoryDao().deleteAll()
             database.accountDao().deleteAll()
 

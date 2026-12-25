@@ -62,29 +62,29 @@ class StatsViewModel @Inject constructor(
         )
     )
 
-    private val snapshotFlow = queryFlow.flatMapLatest { q ->
-        repository.observeStats(
-            period = q.period,
-            year = q.yearMonth.year,
-            month = q.yearMonth.monthValue,
-            type = q.type
-        )
-    }
-
-    val uiState: StateFlow<StatsUiState> = combine(
-        queryFlow,
-        snapshotFlow,
-        preferencesRepository.preferencesFlow
-    ) { q, snapshot, prefs ->
-        StatsUiState(
-            period = q.period,
-            year = q.yearMonth.year,
-            month = q.yearMonth.monthValue,
-            selectedType = q.type,
-            currencySymbol = prefs.currencySymbol,
-            snapshot = snapshot
-        )
-    }
+    // Emit period/year/month/type and snapshot atomically inside flatMapLatest so UI never
+    // observes a mismatched period (e.g., YEAR) paired with an old MONTH snapshot.
+    val uiState: StateFlow<StatsUiState> = queryFlow
+        .flatMapLatest { q ->
+            combine(
+                repository.observeStats(
+                    period = q.period,
+                    year = q.yearMonth.year,
+                    month = q.yearMonth.monthValue,
+                    type = q.type
+                ),
+                preferencesRepository.preferencesFlow
+            ) { snapshot, prefs ->
+                StatsUiState(
+                    period = q.period,
+                    year = q.yearMonth.year,
+                    month = q.yearMonth.monthValue,
+                    selectedType = q.type,
+                    currencySymbol = prefs.currencySymbol,
+                    snapshot = snapshot
+                )
+            }
+        }
         .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
@@ -93,11 +93,15 @@ class StatsViewModel @Inject constructor(
         )
 
     fun setPeriod(period: StatsPeriod) {
-        queryFlow.value = queryFlow.value.copy(period = period)
+        if (queryFlow.value.period != period) {
+            queryFlow.value = queryFlow.value.copy(period = period)
+        }
     }
 
     fun setType(type: TransactionType) {
-        if (type == TransactionType.EXPENSE || type == TransactionType.INCOME) {
+        if ((type == TransactionType.EXPENSE || type == TransactionType.INCOME) &&
+            queryFlow.value.type != type
+        ) {
             queryFlow.value = queryFlow.value.copy(type = type)
         }
     }
@@ -109,5 +113,18 @@ class StatsViewModel @Inject constructor(
             StatsPeriod.YEAR -> current.yearMonth.plusYears(delta)
         }
         queryFlow.value = current.copy(yearMonth = nextYm)
+    }
+
+    fun selectYearMonth(year: Int, month: Int) {
+        queryFlow.value = queryFlow.value.copy(yearMonth = YearMonth.of(year, month))
+    }
+
+    fun selectYear(year: Int) {
+        val currentMonth = queryFlow.value.yearMonth.monthValue
+        queryFlow.value = queryFlow.value.copy(yearMonth = YearMonth.of(year, currentMonth))
+    }
+
+    fun resetToCurrentPeriod() {
+        queryFlow.value = queryFlow.value.copy(yearMonth = YearMonth.now())
     }
 }

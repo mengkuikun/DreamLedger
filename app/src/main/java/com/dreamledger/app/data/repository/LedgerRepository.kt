@@ -184,6 +184,172 @@ class LedgerRepository @Inject constructor(
         }
     }
 
+    suspend fun getAccountsSnapshot(): List<AccountModel> =
+        accountDao.getAll().map { it.toModel() }
+
+    suspend fun getCategoriesSnapshot(): List<CategoryModel> =
+        categoryDao.getAll().map { it.toModel() }
+
+    fun observeImportBatches(): Flow<List<com.dreamledger.app.data.local.entity.ImportBatchEntity>> =
+        database.importBatchDao().observeAll()
+
+    suspend fun getMerchantCategoryRules(): List<com.dreamledger.app.data.importer.MerchantCategoryRule> =
+        database.merchantRuleDao().getAll().map { entity ->
+            com.dreamledger.app.data.importer.MerchantCategoryRule(
+                merchantKey = entity.merchantKey,
+                type = runCatching { TransactionType.valueOf(entity.type) }.getOrDefault(TransactionType.EXPENSE),
+                categoryId = entity.categoryId,
+                accountId = entity.accountId
+            )
+        }
+
+    suspend fun getExistingBillSignatures(): List<com.dreamledger.app.data.importer.ExistingBillSignature> =
+        transactionDao.getAll().map { entity ->
+            com.dreamledger.app.data.importer.ExistingBillSignature(
+                type = runCatching { TransactionType.valueOf(entity.type) }.getOrDefault(TransactionType.EXPENSE),
+                amountCents = entity.amountCents,
+                occurredAt = entity.occurredAt,
+                externalTxKey = entity.externalTxKey
+            )
+        }
+
+    data class UndoImportResult(
+        val removedCount: Int,
+        val rolledBackBalances: Boolean
+    )
+
+    /**
+     * Atomically imports an external WeChat/Alipay statement batch, records an `ImportBatchEntity`
+     * for one-tap batch undo, deduplicates via DB unique `externalTxKey`, optionally updates
+     * affected account balances (off by default for historical statements), and persists
+     * user-edited merchant categorization rules.
+     */
+    suspend fun importExternalBatch(
+        platform: com.dreamledger.app.data.importer.ExternalBillPlatform,
+        fileName: String,
+        items: List<com.dreamledger.app.data.importer.ExternalBillPreviewItem>,
+        updateAccountBalances: Boolean = false
+    ): Int {
+        val importable = items.filter {
+            it.status == com.dreamledger.app.data.importer.ExternalBillRowStatus.IMPORTABLE &&
+                it.amountCents > 0L
+        }
+        if (importable.isEmpty()) return 0
+
+        val now = System.currentTimeMillis()
+        val batchId = "imp_${now}_${java.util.UUID.randomUUID().toString().take(6)}"
+        var insertedCount = 0
+        var insertedExpenseCents = 0L
+        var insertedIncomeCents = 0L
+
+        database.withTransaction {
+            for (item in importable) {
+                val entity = TransactionEntity(
+                    type = item.type.name,
+                    amountCents = item.amountCents,
+                    categoryId = if (item.type == TransactionType.TRANSFER) null else item.categoryId,
+                    accountId = item.accountId,
+                    targetAccountId = null,
+                    note = item.note.trim(),
+                    occurredAt = item.occurredAt,
+                    importBatchId = batchId,
+                    externalTxKey = item.externalTxKey
+                )
+                val insertedId = transactionDao.insertIgnore(entity)
+                if (insertedId != -1L) {
+                    if (updateAccountBalances) {
+                        applyBalanceImpact(entity, reverse = false)
+                    }
+                    insertedCount++
+                    if (item.type == TransactionType.EXPENSE) {
+                        insertedExpenseCents += item.amountCents
+                    } else if (item.type == TransactionType.INCOME) {
+                        insertedIncomeCents += item.amountCents
+                    }
+                }
+            }
+
+            if (insertedCount > 0) {
+                database.importBatchDao().insert(
+                    com.dreamledger.app.data.local.entity.ImportBatchEntity(
+                        batchId = batchId,
+                        platform = platform.label,
+                        fileName = fileName,
+                        importedCount = insertedCount,
+                        expenseCents = insertedExpenseCents,
+                        incomeCents = insertedIncomeCents,
+                        importedAt = now,
+                        affectsBalance = updateAccountBalances
+                    )
+                )
+            }
+
+            // Persist user category/account corrections as learned merchant rules
+            val learnedRules = importable
+                .filter { it.userEditedRule && it.merchantKey.isNotBlank() && it.categoryId != null }
+                .associateBy { it.merchantKey }
+                .values
+                .map { item ->
+                    com.dreamledger.app.data.local.entity.MerchantRuleEntity(
+                        merchantKey = item.merchantKey,
+                        type = item.type.name,
+                        categoryId = item.categoryId!!,
+                        accountId = item.accountId,
+                        updatedAt = now
+                    )
+                }
+            if (learnedRules.isNotEmpty()) {
+                database.merchantRuleDao().upsertAll(learnedRules)
+            }
+        }
+        return insertedCount
+    }
+
+    /**
+     * Atomically undoes an entire imported batch by removing all transactions in the batch,
+     * rolling back account balances ONLY if that batch originally modified balances, and
+     * deleting the batch history record.
+     */
+    suspend fun undoImportBatch(batchId: String): UndoImportResult {
+        var removedCount = 0
+        var rolledBackBalances = false
+        database.withTransaction {
+            val batch = database.importBatchDao().getById(batchId)
+            val shouldRollback = batch?.affectsBalance ?: true
+            val batchTxs = transactionDao.getByBatchId(batchId)
+            if (shouldRollback) {
+                for (tx in batchTxs) {
+                    applyBalanceImpact(tx, reverse = true)
+                }
+                rolledBackBalances = batchTxs.isNotEmpty()
+            }
+            transactionDao.deleteByBatchId(batchId)
+            database.importBatchDao().deleteById(batchId)
+            removedCount = batchTxs.size
+        }
+        return UndoImportResult(removedCount = removedCount, rolledBackBalances = rolledBackBalances)
+    }
+
+    suspend fun saveTransactionsBatch(bills: List<com.dreamledger.app.domain.util.ParsedNaturalBill>) {
+        if (bills.isEmpty()) return
+        database.withTransaction {
+            for (bill in bills) {
+                require(bill.amountCents > 0L) { "Amount must be positive" }
+                val entity = TransactionEntity(
+                    type = bill.type.name,
+                    amountCents = bill.amountCents,
+                    categoryId = if (bill.type == TransactionType.TRANSFER) null else bill.categoryId,
+                    accountId = bill.accountId,
+                    targetAccountId = if (bill.type == TransactionType.TRANSFER) bill.targetAccountId else null,
+                    note = bill.note.trim(),
+                    occurredAt = bill.occurredAt
+                )
+                transactionDao.insert(entity)
+                applyBalanceImpact(entity, reverse = false)
+            }
+        }
+    }
+
     suspend fun saveAccount(
         existingId: Long?,
         name: String,

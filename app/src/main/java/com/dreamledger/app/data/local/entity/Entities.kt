@@ -87,7 +87,9 @@ data class CategoryEntity(
         Index(value = ["accountId"]),
         Index(value = ["targetAccountId"]),
         Index(value = ["categoryId"]),
-        Index(value = ["type", "occurredAt"])
+        Index(value = ["type", "occurredAt"]),
+        Index(value = ["importBatchId"]),
+        Index(value = ["externalTxKey"], unique = true)
     ]
 )
 data class TransactionEntity(
@@ -99,5 +101,31 @@ data class TransactionEntity(
     val targetAccountId: Long? = null,
     val note: String = "",
     val occurredAt: Long,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val importBatchId: String? = null,
+    val externalTxKey: String? = null
+)
+
+@Entity(
+    tableName = "import_batches",
+    indices = [Index(value = ["importedAt"])]
+)
+data class ImportBatchEntity(
+    @PrimaryKey val batchId: String,
+    val platform: String,
+    val fileName: String,
+    val importedCount: Int,
+    val expenseCents: Long,
+    val incomeCents: Long,
+    val importedAt: Long,
+    val affectsBalance: Boolean = true
+)
+
+@Entity(tableName = "merchant_rules")
+data class MerchantRuleEntity(
+    @PrimaryKey val merchantKey: String,
+    val type: String,
+    val categoryId: Long,
+    val accountId: Long? = null,
+    val updatedAt: Long
 )

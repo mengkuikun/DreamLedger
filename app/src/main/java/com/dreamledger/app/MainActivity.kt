@@ -1,5 +1,6 @@
 package com.dreamledger.app
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -17,6 +18,7 @@ import com.dreamledger.app.ui.DreamAppShell
 import com.dreamledger.app.ui.theme.DreamTheme
 import com.dreamledger.app.ui.util.HighRefreshRateController
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.MutableStateFlow
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -25,8 +27,11 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var preferencesRepository: UserPreferencesRepository
 
+    private val pendingDeepLinkFlow = MutableStateFlow<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleIncomingIntent(intent)
         enableEdgeToEdge()
         val maxRefreshRateHz = HighRefreshRateController.queryMaxRefreshRateHz(this)
         HighRefreshRateController.applyPreferredRefreshRate(this, enableHighRefreshRate = true)
@@ -35,6 +40,7 @@ class MainActivity : ComponentActivity() {
             val preferences by preferencesRepository.preferencesFlow.collectAsStateWithLifecycle(
                 initialValue = UserPreferences()
             )
+            val pendingDeepLink by pendingDeepLinkFlow.collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
             val isDark = when (preferences.themeMode) {
                 ThemeMode.LIGHT -> false
@@ -67,9 +73,24 @@ class MainActivity : ComponentActivity() {
             DreamTheme(themeMode = preferences.themeMode) {
                 DreamAppShell(
                     preferences = preferences,
-                    maxRefreshRateHz = maxRefreshRateHz
+                    maxRefreshRateHz = maxRefreshRateHz,
+                    pendingDeepLinkUri = pendingDeepLink,
+                    onConsumeDeepLink = { pendingDeepLinkFlow.value = null }
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        val uriStr = intent?.dataString ?: return
+        if (uriStr.startsWith("dreamledger://", ignoreCase = true)) {
+            pendingDeepLinkFlow.value = uriStr
         }
     }
 }

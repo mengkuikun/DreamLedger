@@ -141,5 +141,8 @@ data class UserPreferences(
     val glassMode: GlassMode = GlassMode.FULL_LIQUID,
     val highRefreshRateEnabled: Boolean = true,
     val showFpsHud: Boolean = false,
+    val hapticsEnabled: Boolean = true,
+    val scrollEndHapticsEnabled: Boolean = true,
+    val verboseDebugLogEnabled: Boolean = false,
     val currencySymbol: String = "¥"
 )

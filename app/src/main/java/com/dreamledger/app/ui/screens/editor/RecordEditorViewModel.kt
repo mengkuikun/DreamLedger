@@ -10,15 +10,26 @@ import com.dreamledger.app.domain.model.CategoryModel
 import com.dreamledger.app.domain.model.TransactionType
 import com.dreamledger.app.domain.util.AmountExpressionEvaluator
 import com.dreamledger.app.domain.util.MoneyFormatter
+import com.dreamledger.app.domain.util.NaturalLanguageBillParser
+import com.dreamledger.app.domain.util.ParsedNaturalBill
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+@Immutable
+data class NaturalBatchDraftState(
+    val rawText: String = "",
+    val bills: List<ParsedNaturalBill> = emptyList(),
+    val errorMessage: String? = null,
+    val editingBatchItemId: String? = null
+)
 
 @Immutable
 data class RecordEditorDraft(
@@ -58,6 +69,8 @@ class RecordEditorViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val draftFlow = MutableStateFlow(RecordEditorDraft())
+    private val naturalBatchFlow = MutableStateFlow(NaturalBatchDraftState())
+    val naturalBatchState: StateFlow<NaturalBatchDraftState> = naturalBatchFlow.asStateFlow()
 
     val uiState: StateFlow<RecordEditorUiState> = combine(
         draftFlow,
@@ -110,6 +123,7 @@ class RecordEditorViewModel @Inject constructor(
         initialType: TransactionType = TransactionType.EXPENSE,
         initialAccountId: Long? = null
     ) {
+        naturalBatchFlow.update { it.copy(editingBatchItemId = null) }
         draftFlow.value = RecordEditorDraft(
             editingId = null,
             type = initialType,
@@ -120,6 +134,7 @@ class RecordEditorViewModel @Inject constructor(
     }
 
     fun startEdit(transactionId: Long) {
+        naturalBatchFlow.update { it.copy(editingBatchItemId = null) }
         viewModelScope.launch {
             val entity = repository.getTransactionById(transactionId) ?: return@launch
             val txType = runCatching { TransactionType.valueOf(entity.type) }.getOrDefault(TransactionType.EXPENSE)
@@ -230,6 +245,59 @@ class RecordEditorViewModel @Inject constructor(
             }
         }
 
+        // If editing one preview row from QuickNaturalBillSheet, apply changes back into the
+        // batch preview in-place instead of writing only 1 item and dropping the rest!
+        val editingBatchId = naturalBatchFlow.value.editingBatchItemId
+        if (editingBatchId != null) {
+            val selectedAccount = state.accounts.firstOrNull { it.id == accountId } ?: return
+            val targetAccount = if (draft.type == TransactionType.TRANSFER) {
+                state.accounts.firstOrNull { it.id == draft.selectedTargetAccountId }
+            } else {
+                null
+            }
+            val selectedCategory = if (draft.type == TransactionType.TRANSFER) {
+                null
+            } else {
+                state.activeCategories.firstOrNull { it.id == draft.selectedCategoryId }
+            }
+
+            naturalBatchFlow.update { batch ->
+                val updatedBills = batch.bills.map { existing ->
+                    if (existing.id != editingBatchId) {
+                        existing
+                    } else {
+                        existing.copy(
+                            type = draft.type,
+                            amountCents = cents,
+                            categoryId = selectedCategory?.id,
+                            categoryName = when (draft.type) {
+                                TransactionType.TRANSFER -> "账户转账"
+                                else -> selectedCategory?.name ?: "其他"
+                            },
+                            categoryIconKey = when (draft.type) {
+                                TransactionType.TRANSFER -> "arrow_left_right"
+                                else -> selectedCategory?.iconKey ?: "ellipsis"
+                            },
+                            categoryColorArgb = when (draft.type) {
+                                TransactionType.TRANSFER -> 0xFF0D84FFL
+                                else -> selectedCategory?.colorArgb ?: 0xFF64748BL
+                            },
+                            accountId = selectedAccount.id,
+                            accountName = selectedAccount.name,
+                            targetAccountId = targetAccount?.id,
+                            targetAccountName = targetAccount?.name,
+                            note = draft.note.trim(),
+                            occurredAt = draft.occurredAt,
+                            accountWarning = null
+                        )
+                    }
+                }
+                batch.copy(bills = updatedBills, editingBatchItemId = null)
+            }
+            onSaved()
+            return
+        }
+
         viewModelScope.launch {
             draftFlow.update { it.copy(isSaving = true, errorMessage = null) }
             runCatching {
@@ -259,6 +327,119 @@ class RecordEditorViewModel @Inject constructor(
         viewModelScope.launch {
             repository.deleteTransaction(id)
             onDeleted()
+        }
+    }
+
+    // ---- Natural-Language Spoken Batch Preview State ----
+
+    fun updateNaturalInput(text: String) {
+        val clipped = text.take(300)
+        val state = uiState.value
+        val allCategories = state.expenseCategories + state.incomeCategories
+        val result = NaturalLanguageBillParser.parseBatch(
+            input = clipped,
+            accounts = state.accounts,
+            categories = allCategories
+        )
+        naturalBatchFlow.update {
+            it.copy(
+                rawText = clipped,
+                bills = result.bills,
+                errorMessage = result.errorMessage,
+                editingBatchItemId = null
+            )
+        }
+    }
+
+    fun removeNaturalBatchItem(itemId: String) {
+        naturalBatchFlow.update { current ->
+            current.copy(bills = current.bills.filterNot { it.id == itemId })
+        }
+    }
+
+    fun clearNaturalBatch() {
+        naturalBatchFlow.value = NaturalBatchDraftState()
+    }
+
+    fun startEditingNaturalBatchItem(bill: ParsedNaturalBill) {
+        naturalBatchFlow.update { it.copy(editingBatchItemId = bill.id) }
+        startFromParsed(bill)
+    }
+
+    fun cancelEditingNaturalBatchItem() {
+        naturalBatchFlow.update { it.copy(editingBatchItemId = null) }
+    }
+
+    fun startFromParsed(bill: ParsedNaturalBill) {
+        val plainAmount = MoneyFormatter.formatPlainCents(bill.amountCents)
+            .replace(",", "")
+            .removeSuffix(".00")
+        draftFlow.value = RecordEditorDraft(
+            editingId = null,
+            type = bill.type,
+            expression = plainAmount,
+            selectedCategoryId = bill.categoryId,
+            selectedAccountId = bill.accountId,
+            selectedTargetAccountId = bill.targetAccountId,
+            note = bill.note,
+            occurredAt = bill.occurredAt
+        )
+    }
+
+    fun startFromDeepLink(
+        rawUri: String,
+        onReady: () -> Unit
+    ) {
+        naturalBatchFlow.update { it.copy(editingBatchItemId = null) }
+        viewModelScope.launch {
+            runCatching {
+                repository.ensureInitialized()
+                val accounts = repository.getAccountsSnapshot()
+                val categories = repository.getCategoriesSnapshot()
+                com.dreamledger.app.domain.util.DreamDeepLinkParser.parseUriString(
+                    rawUri = rawUri,
+                    accounts = accounts,
+                    categories = categories
+                )
+            }.onSuccess { parsed ->
+                if (parsed != null) {
+                    com.dreamledger.app.core.logging.DreamLogger.i(
+                        "DeepLink",
+                        "Prefilled editor from dreamledger://add (type=${parsed.type})",
+                        alwaysRecord = true
+                    )
+                    startFromParsed(parsed)
+                    onReady()
+                } else {
+                    com.dreamledger.app.core.logging.DreamLogger.w(
+                        "DeepLink",
+                        "Ignored unrecognized dreamledger URI"
+                    )
+                }
+            }.onFailure { err ->
+                com.dreamledger.app.core.logging.DreamLogger.e("DeepLink", "Failed to parse incoming URI", err)
+            }
+        }
+    }
+
+    fun saveNaturalBatch(
+        bills: List<ParsedNaturalBill>,
+        onSaved: () -> Unit
+    ) {
+        if (bills.isEmpty()) return
+        viewModelScope.launch {
+            runCatching {
+                repository.saveTransactionsBatch(bills)
+            }.onSuccess {
+                com.dreamledger.app.core.logging.DreamLogger.i(
+                    "NaturalBill",
+                    "Saved ${bills.size} spoken bill(s)"
+                )
+                naturalBatchFlow.value = NaturalBatchDraftState()
+                onSaved()
+            }.onFailure { err ->
+                com.dreamledger.app.core.logging.DreamLogger.e("NaturalBill", "Batch save failed", err)
+            }
         }
     }
 }

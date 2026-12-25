@@ -26,7 +26,9 @@ object AppModule {
         context,
         DreamDatabase::class.java,
         "dream_ledger.db"
-    ).build()
+    )
+        .addMigrations(DreamDatabase.MIGRATION_1_2, DreamDatabase.MIGRATION_2_3)
+        .build()
 
     @Provides
     @Singleton

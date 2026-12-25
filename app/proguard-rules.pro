@@ -23,3 +23,7 @@
 # Keep compose runtime shader / graphics classes safely
 -dontwarn android.graphics.RuntimeShader
 -dontwarn android.graphics.RenderEffect
+
+# Keep source file and line numbers so Release crash logs remain actionable
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute DreamLedger
