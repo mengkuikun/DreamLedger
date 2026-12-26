@@ -1,6 +1,8 @@
 package com.dreamledger.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -11,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -18,14 +21,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.fastRoundToInt
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.dreamledger.app.core.logging.DreamLogger
+import com.dreamledger.app.domain.model.SubPageTransitionStyle
 import com.dreamledger.app.domain.model.TransactionType
 import com.dreamledger.app.domain.model.UserPreferences
 import com.dreamledger.app.ui.components.debug.FpsOverlayHud
 import com.dreamledger.app.ui.components.glass.DreamTab
 import com.dreamledger.app.ui.components.glass.SplitLiquidGlassDock
+import com.dreamledger.app.ui.components.onboarding.LocalOnboardingRegistry
+import com.dreamledger.app.ui.components.onboarding.OnboardingAnchorRegistry
+import com.dreamledger.app.ui.components.onboarding.OnboardingTarget
+import com.dreamledger.app.ui.components.onboarding.SpotlightOnboardingOverlay
 import com.dreamledger.app.ui.screens.assets.AssetsScreen
 import com.dreamledger.app.ui.screens.assets.AssetsViewModel
 import com.dreamledger.app.ui.screens.editor.QuickNaturalBillSheet
@@ -33,8 +43,13 @@ import com.dreamledger.app.ui.screens.editor.RecordEditorSheet
 import com.dreamledger.app.ui.screens.editor.RecordEditorViewModel
 import com.dreamledger.app.ui.screens.ledger.LedgerScreen
 import com.dreamledger.app.ui.screens.ledger.LedgerViewModel
+import com.dreamledger.app.ui.screens.settings.AboutSubScreen
+import com.dreamledger.app.ui.screens.settings.ChangelogSubScreen
+import com.dreamledger.app.ui.screens.settings.OpenSourceSubScreen
 import com.dreamledger.app.ui.screens.settings.SettingsScreen
+import com.dreamledger.app.ui.screens.settings.SettingsSubPage
 import com.dreamledger.app.ui.screens.settings.SettingsViewModel
+import com.dreamledger.app.ui.screens.settings.ThemeSubScreen
 import com.dreamledger.app.ui.screens.stats.StatsScreen
 import com.dreamledger.app.ui.screens.stats.StatsViewModel
 import com.dreamledger.app.ui.util.LocalScrollEndHapticsEnabled
@@ -43,16 +58,66 @@ import com.dreamledger.app.ui.util.NoOpHapticFeedback
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.nav.core.NavDisplay
+import top.yukonga.miuix.kmp.nav.core.NavDisplayEffects
+import top.yukonga.miuix.kmp.nav.core.NavKey
+import top.yukonga.miuix.kmp.nav.core.navBackStackOf
+import top.yukonga.miuix.kmp.nav.core.rememberNavSystemCornerRadius
+import top.yukonga.miuix.kmp.nav.transition.NavSwipeDirection
+import top.yukonga.miuix.kmp.nav.transition.NavTransition
+import top.yukonga.miuix.kmp.nav.transition.NavTransitions
+import top.yukonga.miuix.kmp.nav.transition.navDirectionalTransition
+import top.yukonga.miuix.kmp.nav.transition.navGraphicsTransition
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+private val TabCrossfadeEasing = CubicBezierEasing(0.20f, 0.0f, 0.0f, 1.0f)
+
+private sealed interface DreamRoute : NavKey {
+    data object Main : DreamRoute
+    data object Theme : DreamRoute
+    data object About : DreamRoute
+    data object Changelog : DreamRoute
+    data object OpenSource : DreamRoute
+}
+
+private fun SettingsSubPage.toNavRoute(): DreamRoute = when (this) {
+    SettingsSubPage.THEME -> DreamRoute.Theme
+    SettingsSubPage.ABOUT -> DreamRoute.About
+    SettingsSubPage.CHANGELOG -> DreamRoute.Changelog
+    SettingsSubPage.OPEN_SOURCE -> DreamRoute.OpenSource
+}
+
 /**
- * Root application shell hosting:
- * 1. Independent haptic channels: dock/control haptics (`LocalHapticFeedback`) & list scroll-end
- *    edge haptics (`LocalScrollEndHapticsEnabled` + `LocalSystemHapticFeedback`).
- * 2. Layer 1 (`layerBackdrop`): Edge-to-edge scrolling screens that flow under the dock.
- * 3. Layer 2 (`SplitLiquidGlassDock`): 2-instance Kyant0 Liquid Glass split floating dock.
- * 4. Layer 3 (`FpsOverlayHud`): Optional real-time 120/144Hz FPS verification overlay.
- * 5. Miuix Root Scaffold overlay host for `RecordEditorSheet`, `QuickNaturalBillSheet`, and dialogs.
+ * Custom Miuix-nav predictive-back transition providing the optional floating scale-preview style
+ * while reusing `NavDisplay`'s unified continuous depth driver (zero jump/flash on release!).
+ */
+private val ScalePredictivePopTransition: NavTransition = navGraphicsTransition(
+    opaqueDepth = 1f
+) { scope ->
+    val width = scope.layoutSize.width.toFloat()
+    val d = scope.relativeDepth
+    val rtl = scope.layoutDirection == LayoutDirection.Rtl
+    if (d <= 0f) {
+        val progress = (-d).coerceIn(0f, 1f)
+        val s = 1f - 0.10f * progress
+        scaleX = s
+        scaleY = s
+        translationX = ((if (rtl) -1f else 1f) * progress * width * 0.22f).fastRoundToInt().toFloat()
+        alpha = 1f - 0.15f * progress
+    } else {
+        val covered = d.coerceIn(0f, 1f)
+        translationX = (if (rtl) 1f else -1f) * covered * width * 0.10f
+        alpha = 1f - 0.10f * covered
+    }
+}
+
+/**
+ * Root application shell powered by official `miuix-nav` ([NavDisplay]):
+ * - Unified critically-damped physical spring push/pop transitions + real device screen corner
+ *   radius clipping ([rememberNavSystemCornerRadius]) + zero-flash 1:1 predictive back & edge swipe.
+ * - Keeps Layer 1 (`layerBackdrop`) and Layer 2 (`SplitLiquidGlassDock`) as strict siblings inside
+ *   the `DreamRoute.Main` entry so the entire main screen & dock move together as one cohesive surface.
+ * - Independent dual haptic channels, zero-overhead spotlight onboarding, and global Miuix sheets.
  */
 @Composable
 fun DreamAppShell(
@@ -62,9 +127,15 @@ fun DreamAppShell(
     onConsumeDeepLink: () -> Unit = {}
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(DreamTab.LEDGER) }
+    var tabReturnSource by rememberSaveable { mutableStateOf<DreamTab?>(null) }
+    val backStack = remember { navBackStackOf(DreamRoute.Main) }
+
     var showEditor by remember { mutableStateOf(false) }
     var showNaturalSheet by remember { mutableStateOf(false) }
     var returnToNaturalSheetAfterEditor by remember { mutableStateOf(false) }
+    var manualOnboardingReplay by remember { mutableStateOf(false) }
+    var onboardingDismissedThisSession by remember { mutableStateOf(false) }
+    var scrollSettingsToDataSignal by remember { mutableIntStateOf(0) }
 
     val ledgerViewModel: LedgerViewModel = hiltViewModel()
     val statsViewModel: StatsViewModel = hiltViewModel()
@@ -81,6 +152,76 @@ fun DreamAppShell(
         }
     }
 
+    val isOnMainRoute = backStack.size <= 1
+    val onboardingRegistry = remember { OnboardingAnchorRegistry() }
+    val showOnboarding = (manualOnboardingReplay || (!preferences.onboardingCompleted && !onboardingDismissedThisSession)) &&
+        isOnMainRoute &&
+        !showEditor &&
+        !showNaturalSheet
+
+    onboardingRegistry.isCapturing = showOnboarding
+
+    val pushRoute: (DreamRoute) -> Unit = { route ->
+        if (backStack.lastOrNull() != route) {
+            backStack.add(route)
+        }
+    }
+    val popRoute: () -> Unit = {
+        if (backStack.size > 1) {
+            backStack.removeAt(backStack.lastIndex)
+        }
+    }
+    val popToMain: () -> Unit = {
+        while (backStack.size > 1) {
+            backStack.removeAt(backStack.lastIndex)
+        }
+    }
+
+    // Standard Android top-level back when on Main route: return to source tab / Ledger before exiting
+    BackHandler(
+        enabled = isOnMainRoute &&
+            !showOnboarding &&
+            !showEditor &&
+            !showNaturalSheet &&
+            selectedTab != DreamTab.LEDGER
+    ) {
+        val destination = tabReturnSource ?: DreamTab.LEDGER
+        tabReturnSource = null
+        selectedTab = destination
+    }
+
+    val navTransition = remember(preferences.subPageTransitionStyle) {
+        when (preferences.subPageTransitionStyle) {
+            SubPageTransitionStyle.KERNELSU_REVEAL -> NavTransitions.MiuixDefault
+            SubPageTransitionStyle.SCALE_PREVIEW -> navDirectionalTransition(
+                push = NavTransitions.MiuixDefault,
+                pop = NavTransitions.MiuixDefault,
+                predictivePop = ScalePredictivePopTransition
+            )
+            SubPageTransitionStyle.OFF -> NavTransitions.None
+        }
+    }
+
+    val swipeDismissDirection = if (preferences.subPageTransitionStyle == SubPageTransitionStyle.OFF) {
+        NavSwipeDirection.None
+    } else {
+        NavSwipeDirection.LeftToRight
+    }
+
+    val systemCornerRadius = rememberNavSystemCornerRadius()
+    val navEffects = remember(systemCornerRadius, preferences.subPageTransitionStyle) {
+        if (preferences.subPageTransitionStyle == SubPageTransitionStyle.OFF) {
+            NavDisplayEffects(
+                enableCornerClip = false,
+                dimAmount = 0f
+            )
+        } else {
+            NavDisplayEffects(
+                cornerClipRadius = systemCornerRadius
+            )
+        }
+    }
+
     val backdrop = rememberLayerBackdrop()
     val bottomDockClearance = 112.dp
     val systemHaptic = LocalHapticFeedback.current
@@ -89,7 +230,8 @@ fun DreamAppShell(
     CompositionLocalProvider(
         LocalSystemHapticFeedback provides systemHaptic,
         LocalHapticFeedback provides controlHaptic,
-        LocalScrollEndHapticsEnabled provides preferences.scrollEndHapticsEnabled
+        LocalScrollEndHapticsEnabled provides preferences.scrollEndHapticsEnabled,
+        LocalOnboardingRegistry provides onboardingRegistry
     ) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
@@ -97,72 +239,141 @@ fun DreamAppShell(
             contentWindowInsets = WindowInsets(0, 0, 0, 0)
         ) { _ ->
             Box(modifier = Modifier.fillMaxSize()) {
-                // Layer 1: Scrollable content captured into Kyant0 LayerBackdrop for real-time refraction
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .layerBackdrop(backdrop)
+                // Native Miuix NavDisplay owns push/pop spring animations & zero-flash predictive back
+                NavDisplay(
+                    backStack = backStack,
+                    modifier = Modifier.fillMaxSize(),
+                    onBack = popRoute,
+                    transition = navTransition,
+                    effects = navEffects
                 ) {
-                    Crossfade(
-                        targetState = selectedTab,
-                        animationSpec = tween(durationMillis = 160),
-                        label = "tab_crossfade"
-                    ) { tab ->
-                        when (tab) {
-                            DreamTab.LEDGER -> LedgerScreen(
-                                viewModel = ledgerViewModel,
-                                bottomContentPadding = bottomDockClearance,
-                                onEditTransaction = { txId ->
-                                    editorViewModel.startEdit(txId)
-                                    showEditor = true
+                    entry<DreamRoute.Main>(swipeDismiss = NavSwipeDirection.None) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            // Layer 1: Scrollable content captured into Kyant0 LayerBackdrop (sibling to dock)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .layerBackdrop(backdrop)
+                            ) {
+                                Crossfade(
+                                    targetState = selectedTab,
+                                    animationSpec = tween(durationMillis = 180, easing = TabCrossfadeEasing),
+                                    label = "tab_crossfade"
+                                ) { tab ->
+                                    when (tab) {
+                                        DreamTab.LEDGER -> LedgerScreen(
+                                            viewModel = ledgerViewModel,
+                                            bottomContentPadding = bottomDockClearance,
+                                            onEditTransaction = { txId ->
+                                                editorViewModel.startEdit(txId)
+                                                showEditor = true
+                                            },
+                                            onOpenStats = { type ->
+                                                tabReturnSource = DreamTab.LEDGER
+                                                statsViewModel.setType(type)
+                                                selectedTab = DreamTab.STATS
+                                            }
+                                        )
+                                        DreamTab.STATS -> StatsScreen(
+                                            viewModel = statsViewModel,
+                                            bottomContentPadding = bottomDockClearance
+                                        )
+                                        DreamTab.ASSETS -> AssetsScreen(
+                                            viewModel = assetsViewModel,
+                                            bottomContentPadding = bottomDockClearance,
+                                            onQuickTransfer = { fromAccountId ->
+                                                editorViewModel.startNew(
+                                                    initialType = TransactionType.TRANSFER,
+                                                    initialAccountId = fromAccountId
+                                                )
+                                                showEditor = true
+                                            },
+                                            onQuickExpenseFromAccount = { accountId ->
+                                                editorViewModel.startNew(
+                                                    initialType = TransactionType.EXPENSE,
+                                                    initialAccountId = accountId
+                                                )
+                                                showEditor = true
+                                            },
+                                            onEditTransaction = { txId ->
+                                                editorViewModel.startEdit(txId)
+                                                showEditor = true
+                                            }
+                                        )
+                                        DreamTab.SETTINGS -> SettingsScreen(
+                                            viewModel = settingsViewModel,
+                                            maxRefreshRateHz = maxRefreshRateHz,
+                                            bottomContentPadding = bottomDockClearance,
+                                            scrollToDataSectionSignal = scrollSettingsToDataSignal,
+                                            onOpenSubPage = { page -> pushRoute(page.toNavRoute()) }
+                                        )
+                                    }
                                 }
-                            )
-                            DreamTab.STATS -> StatsScreen(
-                                viewModel = statsViewModel,
-                                bottomContentPadding = bottomDockClearance
-                            )
-                            DreamTab.ASSETS -> AssetsScreen(
-                                viewModel = assetsViewModel,
-                                bottomContentPadding = bottomDockClearance,
-                                onQuickTransfer = { fromAccountId ->
-                                    editorViewModel.startNew(
-                                        initialType = TransactionType.TRANSFER,
-                                        initialAccountId = fromAccountId
-                                    )
+                            }
+
+                            // Layer 2: Floating Split Liquid Glass Dock (strictly sibling to layerBackdrop!)
+                            SplitLiquidGlassDock(
+                                backdrop = backdrop,
+                                selectedTab = selectedTab,
+                                glassMode = preferences.glassMode,
+                                onTabSelected = { next ->
+                                    DreamLogger.i("Nav", "Switch tab -> ${next.route}")
+                                    tabReturnSource = null
+                                    selectedTab = next
+                                },
+                                onQuickAddClick = {
+                                    DreamLogger.i("Nav", "Open Quick-Add editor")
+                                    editorViewModel.startNew(TransactionType.EXPENSE)
                                     showEditor = true
-                                }
-                            )
-                            DreamTab.SETTINGS -> SettingsScreen(
-                                viewModel = settingsViewModel,
-                                maxRefreshRateHz = maxRefreshRateHz,
-                                bottomContentPadding = bottomDockClearance
+                                },
+                                onQuickAddLongClick = {
+                                    DreamLogger.i("Nav", "Open Natural-Language spoken bill sheet")
+                                    showNaturalSheet = true
+                                },
+                                modifier = Modifier.align(Alignment.BottomCenter)
                             )
                         }
                     }
+
+                    entry<DreamRoute.Theme>(swipeDismiss = swipeDismissDirection) {
+                        ThemeSubScreen(
+                            preferences = preferences,
+                            onBack = popRoute,
+                            onSetThemeMode = settingsViewModel::setThemeMode,
+                            onSetMonetEnabled = settingsViewModel::setMonetEnabled,
+                            onSetMonetKeyColor = settingsViewModel::setMonetKeyColorArgb,
+                            onSetMonetPaletteStyle = settingsViewModel::setMonetPaletteStyle,
+                            onSetMonetColorSpec = settingsViewModel::setMonetColorSpec,
+                            onSetGlassMode = settingsViewModel::setGlassMode,
+                            onSetSubPageTransitionStyle = settingsViewModel::setSubPageTransitionStyle
+                        )
+                    }
+
+                    entry<DreamRoute.About>(swipeDismiss = swipeDismissDirection) {
+                        AboutSubScreen(
+                            maxRefreshRateHz = maxRefreshRateHz,
+                            onBack = popRoute,
+                            onOpenChangelog = { pushRoute(DreamRoute.Changelog) },
+                            onOpenOpenSource = { pushRoute(DreamRoute.OpenSource) },
+                            onReplayOnboarding = {
+                                popToMain()
+                                selectedTab = DreamTab.LEDGER
+                                manualOnboardingReplay = true
+                            },
+                            onCopyMessage = settingsViewModel::showStatusMessage
+                        )
+                    }
+
+                    entry<DreamRoute.Changelog>(swipeDismiss = swipeDismissDirection) {
+                        ChangelogSubScreen(onBack = popRoute)
+                    }
+
+                    entry<DreamRoute.OpenSource>(swipeDismiss = swipeDismissDirection) {
+                        OpenSourceSubScreen(onBack = popRoute)
+                    }
                 }
 
-                // Layer 2: Floating Split Liquid Glass Dock (strictly sibling to layerBackdrop!)
-                SplitLiquidGlassDock(
-                    backdrop = backdrop,
-                    selectedTab = selectedTab,
-                    glassMode = preferences.glassMode,
-                    onTabSelected = { next ->
-                        DreamLogger.i("Nav", "Switch tab -> ${next.route}")
-                        selectedTab = next
-                    },
-                    onQuickAddClick = {
-                        DreamLogger.i("Nav", "Open Quick-Add editor")
-                        editorViewModel.startNew(TransactionType.EXPENSE)
-                        showEditor = true
-                    },
-                    onQuickAddLongClick = {
-                        DreamLogger.i("Nav", "Open Natural-Language spoken bill sheet")
-                        showNaturalSheet = true
-                    },
-                    modifier = Modifier.align(Alignment.BottomCenter)
-                )
-
-                // Layer 3: Optional real-time FPS & P95 frame-time verification HUD
+                // Optional real-time FPS & P95 frame-time verification HUD
                 if (preferences.showFpsHud) {
                     FpsOverlayHud(
                         maxRefreshRateHz = maxRefreshRateHz,
@@ -172,6 +383,24 @@ fun DreamAppShell(
                             .padding(top = 6.dp, end = 16.dp)
                     )
                 }
+
+                // TiYu-inspired zero-dependency Spotlight Onboarding overlay
+                SpotlightOnboardingOverlay(
+                    visible = showOnboarding,
+                    registry = onboardingRegistry,
+                    onRequestTab = { tab -> selectedTab = tab },
+                    onPrepareStep = { step ->
+                        if (step.target == OnboardingTarget.SETTINGS_DATA_CARD) {
+                            scrollSettingsToDataSignal++
+                        }
+                    },
+                    onFinish = {
+                        manualOnboardingReplay = false
+                        onboardingDismissedThisSession = true
+                        settingsViewModel.setOnboardingCompleted(true)
+                        selectedTab = DreamTab.LEDGER
+                    }
+                )
             }
 
             // Global Miuix OverlayBottomSheet for creating/editing transactions

@@ -67,6 +67,9 @@ import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.util.lerp
 import com.composables.icons.lucide.R as LucideR
 import com.dreamledger.app.domain.model.GlassMode
+import com.dreamledger.app.ui.components.onboarding.LocalOnboardingRegistry
+import com.dreamledger.app.ui.components.onboarding.OnboardingTarget
+import com.dreamledger.app.ui.components.onboarding.onboardingTarget
 import com.dreamledger.app.ui.theme.LocalDreamColors
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -167,6 +170,7 @@ fun SplitLiquidGlassDock(
 ) {
     val tabs = remember { DreamTab.entries }
     val dreamColors = LocalDreamColors.current
+    val onboardingRegistry = LocalOnboardingRegistry.current
     val haptic = LocalHapticFeedback.current
     val effectiveTier = resolveEffectiveGlassTier(glassMode)
     val material = remember(effectiveTier, dreamColors.isDark) {
@@ -206,6 +210,7 @@ fun SplitLiquidGlassDock(
             modifier = Modifier
                 .weight(1f)
                 .selectableGroup()
+                .onboardingTarget(OnboardingTarget.DOCK_TABS, onboardingRegistry)
         )
 
         LiquidGlassActionButton(
@@ -222,7 +227,8 @@ fun SplitLiquidGlassDock(
             onLongClick = {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 onQuickAddLongClick()
-            }
+            },
+            modifier = Modifier.onboardingTarget(OnboardingTarget.DOCK_QUICK_ADD, onboardingRegistry)
         )
     }
 }
@@ -681,7 +687,8 @@ private fun LiquidGlassActionButton(
     contentColor: Color,
     size: Dp,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val capsuleShape = remember { Capsule() }
     val animationScope = rememberCoroutineScope()
@@ -695,7 +702,7 @@ private fun LiquidGlassActionButton(
         )
     }
 
-    val buttonModifier = Modifier
+    val buttonModifier = modifier
         .size(size)
         .let { base ->
             when (effectiveTier) {

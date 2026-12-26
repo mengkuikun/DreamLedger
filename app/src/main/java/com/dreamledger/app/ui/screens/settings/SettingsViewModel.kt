@@ -17,7 +17,10 @@ import com.dreamledger.app.data.preferences.UserPreferencesRepository
 import com.dreamledger.app.data.repository.LedgerRepository
 import com.dreamledger.app.domain.model.AccountModel
 import com.dreamledger.app.domain.model.CategoryModel
+import com.dreamledger.app.domain.model.DreamColorSpec
+import com.dreamledger.app.domain.model.DreamPaletteStyle
 import com.dreamledger.app.domain.model.GlassMode
+import com.dreamledger.app.domain.model.SubPageTransitionStyle
 import com.dreamledger.app.domain.model.ThemeMode
 import com.dreamledger.app.domain.model.TransactionType
 import com.dreamledger.app.domain.model.UserPreferences
@@ -127,6 +130,34 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun setMonetEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setMonetEnabled(enabled)
+            DreamLogger.i("Settings", "MonetEnabled -> $enabled")
+        }
+    }
+
+    fun setMonetKeyColorArgb(argb: Long) {
+        viewModelScope.launch {
+            preferencesRepository.setMonetKeyColorArgb(argb)
+            DreamLogger.i("Settings", "MonetKeyColor -> 0x${argb.toString(16)}")
+        }
+    }
+
+    fun setMonetPaletteStyle(style: DreamPaletteStyle) {
+        viewModelScope.launch {
+            preferencesRepository.setMonetPaletteStyle(style)
+            DreamLogger.i("Settings", "MonetPalette -> ${style.name}")
+        }
+    }
+
+    fun setMonetColorSpec(spec: DreamColorSpec) {
+        viewModelScope.launch {
+            preferencesRepository.setMonetColorSpec(spec)
+            DreamLogger.i("Settings", "MonetSpec -> ${spec.name}")
+        }
+    }
+
     fun setGlassMode(mode: GlassMode) {
         viewModelScope.launch {
             preferencesRepository.setGlassMode(mode)
@@ -169,6 +200,24 @@ class SettingsViewModel @Inject constructor(
 
     fun setCurrencySymbol(symbol: String) {
         viewModelScope.launch { preferencesRepository.setCurrencySymbol(symbol) }
+    }
+
+    fun setOnboardingCompleted(completed: Boolean) {
+        viewModelScope.launch { preferencesRepository.setOnboardingCompleted(completed) }
+    }
+
+    fun setSubPageTransitionStyle(style: SubPageTransitionStyle) {
+        viewModelScope.launch {
+            preferencesRepository.setSubPageTransitionStyle(style)
+            DreamLogger.i("Settings", "SubPageTransition -> ${style.name}")
+        }
+    }
+
+    fun setMonthlyBudgetCents(cents: Long) {
+        viewModelScope.launch {
+            preferencesRepository.setMonthlyBudgetCents(cents.coerceAtLeast(0L))
+            bannerFlow.value = if (cents > 0L) "已更新月度预算" else "已关闭月度预算提醒"
+        }
     }
 
     fun addCustomCategory(

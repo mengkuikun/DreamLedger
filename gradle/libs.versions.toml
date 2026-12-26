@@ -39,10 +39,11 @@ androidx-compose-ui-tooling = { group = "androidx.compose.ui", name = "ui-toolin
 androidx-compose-foundation = { group = "androidx.compose.foundation", name = "foundation" }
 androidx-compose-animation = { group = "androidx.compose.animation", name = "animation" }
 
-# Miuix (HyperOS / KernelSU style UI)
+# Miuix (HyperOS style UI & native navigation engine)
 miuix-ui = { group = "top.yukonga.miuix.kmp", name = "miuix-ui-android", version.ref = "miuix" }
 miuix-preference = { group = "top.yukonga.miuix.kmp", name = "miuix-preference-android", version.ref = "miuix" }
 miuix-squircle = { group = "top.yukonga.miuix.kmp", name = "miuix-squircle-android", version.ref = "miuix" }
+miuix-nav = { group = "top.yukonga.miuix.kmp", name = "miuix-nav-android", version.ref = "miuix" }
 
 # Kyant0 Liquid Glass (Backdrop) & Shapes (Capsule successor)
 kyant-backdrop = { group = "io.github.kyant0", name = "backdrop-android", version.ref = "backdrop" }

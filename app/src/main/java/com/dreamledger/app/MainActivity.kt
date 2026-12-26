@@ -45,7 +45,7 @@ class MainActivity : ComponentActivity() {
             val isDark = when (preferences.themeMode) {
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
-                ThemeMode.SYSTEM, ThemeMode.MONET_SYSTEM -> systemDark
+                ThemeMode.SYSTEM -> systemDark
             }
 
             LaunchedEffect(isDark) {
@@ -70,7 +70,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            DreamTheme(themeMode = preferences.themeMode) {
+            DreamTheme(preferences = preferences) {
                 DreamAppShell(
                     preferences = preferences,
                     maxRefreshRateHz = maxRefreshRateHz,

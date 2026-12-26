@@ -7,11 +7,15 @@ import com.dreamledger.app.data.preferences.UserPreferencesRepository
 import com.dreamledger.app.data.repository.LedgerRepository
 import com.dreamledger.app.domain.model.AccountType
 import com.dreamledger.app.domain.model.AssetsOverview
+import com.dreamledger.app.domain.model.TransactionRecord
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -26,25 +30,48 @@ data class AssetsUiState(
         groups = emptyList()
     ),
     val currencySymbol: String = "¥",
+    val privacyMaskEnabled: Boolean = false,
+    val walletViewEnabled: Boolean = true,
+    val expandedAccountId: Long? = null,
+    val recentTransactions: List<TransactionRecord> = emptyList(),
     val feedbackMessage: String? = null
 )
 
 @HiltViewModel
+@OptIn(ExperimentalCoroutinesApi::class)
 class AssetsViewModel @Inject constructor(
     private val repository: LedgerRepository,
-    preferencesRepository: UserPreferencesRepository
+    private val preferencesRepository: UserPreferencesRepository
 ) : ViewModel() {
 
     private val feedback = MutableStateFlow<String?>(null)
+    private val expandedAccountId = MutableStateFlow<Long?>(null)
 
-    val uiState: StateFlow<AssetsUiState> = combine(
+    private val recentTransactionsFlow = expandedAccountId.flatMapLatest { accId ->
+        if (accId == null) flowOf(emptyList())
+        else repository.observeRecentTransactionsForAccount(accId, limit = 3)
+    }
+
+    private val primaryAssetsFlow = combine(
         repository.observeAssetsOverview(),
         preferencesRepository.preferencesFlow,
+        expandedAccountId
+    ) { overview, prefs, expandedId ->
+        Triple(overview, prefs, expandedId)
+    }
+
+    val uiState: StateFlow<AssetsUiState> = combine(
+        primaryAssetsFlow,
+        recentTransactionsFlow,
         feedback
-    ) { overview, prefs, msg ->
+    ) { (overview, prefs, expandedId), recent, msg ->
         AssetsUiState(
             overview = overview,
             currencySymbol = prefs.currencySymbol,
+            privacyMaskEnabled = prefs.privacyMaskEnabled,
+            walletViewEnabled = prefs.assetsWalletViewEnabled,
+            expandedAccountId = expandedId,
+            recentTransactions = recent,
             feedbackMessage = msg
         )
     }.stateIn(
@@ -52,6 +79,25 @@ class AssetsViewModel @Inject constructor(
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = AssetsUiState()
     )
+
+    fun setExpandedAccount(accountId: Long?) {
+        expandedAccountId.value = accountId
+    }
+
+    fun togglePrivacyMask() {
+        val next = !uiState.value.privacyMaskEnabled
+        viewModelScope.launch {
+            preferencesRepository.setPrivacyMaskEnabled(next)
+        }
+    }
+
+    fun toggleWalletView() {
+        val next = !uiState.value.walletViewEnabled
+        expandedAccountId.value = null
+        viewModelScope.launch {
+            preferencesRepository.setAssetsWalletViewEnabled(next)
+        }
+    }
 
     fun saveAccount(
         existingId: Long?,
@@ -84,6 +130,9 @@ class AssetsViewModel @Inject constructor(
     fun deleteAccount(accountId: Long, accountName: String) {
         viewModelScope.launch {
             val deleted = repository.deleteAccountIfUnused(accountId)
+            if (deleted && expandedAccountId.value == accountId) {
+                expandedAccountId.value = null
+            }
             feedback.value = if (deleted) {
                 "已删除账户「$accountName」"
             } else {

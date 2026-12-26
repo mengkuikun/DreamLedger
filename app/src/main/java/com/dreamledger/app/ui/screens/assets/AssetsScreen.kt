@@ -1,5 +1,6 @@
 package com.dreamledger.app.ui.screens.assets
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,7 +34,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -52,6 +56,9 @@ import com.dreamledger.app.ui.components.kernelsu.DreamSectionCard
 import com.dreamledger.app.ui.components.kernelsu.DreamSectionHeader
 import com.dreamledger.app.ui.components.kernelsu.HeroStatusCard
 import com.dreamledger.app.ui.components.kernelsu.MetricPairCards
+import com.dreamledger.app.ui.components.onboarding.LocalOnboardingRegistry
+import com.dreamledger.app.ui.components.onboarding.OnboardingTarget
+import com.dreamledger.app.ui.components.onboarding.onboardingTarget
 import com.dreamledger.app.ui.theme.CategoryIconRegistry
 import com.dreamledger.app.ui.theme.LocalDreamColors
 import com.dreamledger.app.ui.util.dreamScrollEndHaptic
@@ -61,6 +68,8 @@ import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.OkHsvColorPicker
+import top.yukonga.miuix.kmp.basic.SliderDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
@@ -73,12 +82,16 @@ fun AssetsScreen(
     viewModel: AssetsViewModel,
     bottomContentPadding: Dp,
     onQuickTransfer: (Long?) -> Unit,
+    onQuickExpenseFromAccount: (Long) -> Unit = {},
+    onEditTransaction: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val dreamColors = LocalDreamColors.current
+    val onboardingRegistry = LocalOnboardingRegistry.current
     var editingAccount by remember { mutableStateOf<AccountModel?>(null) }
     var showAccountDialog by remember { mutableStateOf(false) }
+    var selectedFilterType by remember { mutableStateOf<AccountType?>(null) }
 
     LaunchedEffect(state.feedbackMessage) {
         if (state.feedbackMessage != null) {
@@ -87,12 +100,24 @@ fun AssetsScreen(
         }
     }
 
+    val allAccounts = remember(state.overview.groups) {
+        state.overview.groups.flatMap { it.accounts }
+    }
+    val filteredAccounts = remember(allAccounts, selectedFilterType) {
+        if (selectedFilterType == null) allAccounts
+        else allAccounts.filter { it.type == selectedFilterType }
+    }
+
+    val masked = state.privacyMaskEnabled
+    val maskedMoney = "${state.currencySymbol}••••"
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(MiuixTheme.colorScheme.surface)
             .statusBarsPadding()
     ) {
+        // Crisp top bar with Wallet/List switch, Quick Transfer, and Add Account
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -108,6 +133,25 @@ fun AssetsScreen(
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(Capsule())
+                        .background(MiuixTheme.colorScheme.surfaceContainer)
+                        .clickable(onClick = viewModel::toggleWalletView),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(
+                            if (state.walletViewEnabled) LucideR.drawable.lucide_ic_list
+                            else LucideR.drawable.lucide_ic_wallet_cards
+                        ),
+                        contentDescription = if (state.walletViewEnabled) "切换分组列表" else "切换卡包视图",
+                        tint = MiuixTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+
                 Row(
                     modifier = Modifier
                         .clip(Capsule())
@@ -171,78 +215,188 @@ fun AssetsScreen(
             }
         }
 
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .dreamScrollEndHaptic(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 4.dp,
-                bottom = bottomContentPadding
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item(key = "assets_hero", contentType = "hero") {
-                val overview = state.overview
-                HeroStatusCard(
-                    title = "当前净资产",
-                    primaryValue = MoneyFormatter.formatCents(
-                        cents = overview.netWorthCents,
-                        currencySymbol = state.currencySymbol
+        if (state.walletViewEnabled) {
+            // Fixed non-scrolling stage so vertical card-deck gestures NEVER fight a LazyColumn!
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = bottomContentPadding),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CompactNetWorthStrip(
+                    netWorthText = if (masked) maskedMoney else MoneyFormatter.formatCents(
+                        state.overview.netWorthCents,
+                        state.currencySymbol
                     ),
-                    statusLabel = "共管理 ${overview.accountCount} 个账户",
-                    iconRes = LucideR.drawable.lucide_ic_wallet,
-                    accentStart = if (dreamColors.isDark) Color(0xFF134E4A) else Color(0xFF0E9F6E),
-                    accentEnd = if (dreamColors.isDark) Color(0xFF1E293B) else Color(0xFF0D84FF)
+                    totalAssetsText = if (masked) maskedMoney else MoneyFormatter.formatCompactCents(
+                        state.overview.totalAssetsCents,
+                        state.currencySymbol
+                    ),
+                    totalLiabilitiesText = if (masked) maskedMoney else MoneyFormatter.formatCompactCents(
+                        state.overview.totalLiabilitiesCents,
+                        state.currencySymbol
+                    ),
+                    accountCount = state.overview.accountCount,
+                    privacyMaskEnabled = masked,
+                    onTogglePrivacy = viewModel::togglePrivacyMask
                 )
-            }
 
-            item(key = "assets_metrics", contentType = "metrics") {
-                MetricPairCards(
-                    leftTitle = "总资产",
-                    leftValue = MoneyFormatter.formatCents(
-                        cents = state.overview.totalAssetsCents,
-                        currencySymbol = state.currencySymbol
-                    ),
-                    leftAccent = dreamColors.income,
-                    leftIconRes = LucideR.drawable.lucide_ic_landmark,
-                    rightTitle = "总负债",
-                    rightValue = MoneyFormatter.formatCents(
-                        cents = state.overview.totalLiabilitiesCents,
-                        currencySymbol = state.currencySymbol
-                    ),
-                    rightAccent = dreamColors.expense,
-                    rightIconRes = LucideR.drawable.lucide_ic_credit_card
-                )
-            }
-
-            items(
-                items = state.overview.groups,
-                key = { it.type.name },
-                contentType = { "account_group" }
-            ) { group ->
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    DreamSectionHeader(
-                        title = group.type.label,
-                        trailingText = MoneyFormatter.formatCents(group.totalCents, state.currencySymbol)
-                    )
-                    DreamSectionCard {
-                        group.accounts.forEachIndexed { idx, acc ->
-                            AccountRow(
-                                account = acc,
-                                currencySymbol = state.currencySymbol,
+                // Category filter capsules for effortless navigation even with 10+ cards
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item(key = "filter_all") {
+                        WalletFilterChip(
+                            label = "全部 (${allAccounts.size})",
+                            selected = selectedFilterType == null,
+                            onClick = {
+                                selectedFilterType = null
+                                viewModel.setExpandedAccount(null)
+                            }
+                        )
+                    }
+                    items(AccountType.entries, key = { it.name }) { type ->
+                        val count = allAccounts.count { it.type == type }
+                        if (count > 0) {
+                            WalletFilterChip(
+                                label = "${type.label} ($count)",
+                                selected = selectedFilterType == type,
                                 onClick = {
-                                    editingAccount = acc
-                                    showAccountDialog = true
+                                    selectedFilterType = type
+                                    viewModel.setExpandedAccount(null)
                                 }
                             )
-                            if (idx < group.accounts.lastIndex) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(start = 68.dp, end = 16.dp),
-                                    thickness = 0.6.dp,
-                                    color = MiuixTheme.colorScheme.dividerLine
+                        }
+                    }
+                }
+
+                WalletCardDeck(
+                    accounts = filteredAccounts,
+                    totalPositiveAssetsCents = state.overview.totalAssetsCents,
+                    currencySymbol = state.currencySymbol,
+                    privacyMaskEnabled = masked,
+                    activeAccountId = state.expandedAccountId,
+                    recentTransactions = state.recentTransactions,
+                    onActiveAccountChange = viewModel::setExpandedAccount,
+                    onEditAccount = { acc ->
+                        editingAccount = acc
+                        showAccountDialog = true
+                    },
+                    onQuickTransfer = { accId -> onQuickTransfer(accId) },
+                    onQuickExpense = onQuickExpenseFromAccount,
+                    onEditTransaction = onEditTransaction,
+                    onCreateAccount = {
+                        editingAccount = null
+                        showAccountDialog = true
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .onboardingTarget(OnboardingTarget.ASSETS_WALLET_DECK, onboardingRegistry)
+                )
+            }
+        } else {
+            // Classic grouped list mode (also upgraded with KernelSU tonal Hero + Privacy toggle)
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .dreamScrollEndHaptic()
+                    .onboardingTarget(OnboardingTarget.ASSETS_WALLET_DECK, onboardingRegistry),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 4.dp,
+                    bottom = bottomContentPadding
+                ),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item(key = "assets_hero", contentType = "hero") {
+                    val overview = state.overview
+                    HeroStatusCard(
+                        title = "当前净资产",
+                        primaryValue = if (masked) maskedMoney else MoneyFormatter.formatCents(
+                            cents = overview.netWorthCents,
+                            currencySymbol = state.currencySymbol
+                        ),
+                        statusLabel = "共管理 ${overview.accountCount} 个账户",
+                        iconRes = LucideR.drawable.lucide_ic_wallet,
+                        toneAccent = dreamColors.income,
+                        onClick = viewModel::toggleWalletView,
+                        trailingAction = {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(Capsule())
+                                    .background(MiuixTheme.colorScheme.surface.copy(alpha = 0.55f))
+                                    .clickable(onClick = viewModel::togglePrivacyMask),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    painter = painterResource(
+                                        if (masked) LucideR.drawable.lucide_ic_eye_off
+                                        else LucideR.drawable.lucide_ic_eye
+                                    ),
+                                    contentDescription = if (masked) "显示金额" else "隐藏金额",
+                                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    modifier = Modifier.size(15.dp)
                                 )
+                            }
+                        }
+                    )
+                }
+
+                item(key = "assets_metrics", contentType = "metrics") {
+                    MetricPairCards(
+                        leftTitle = "总资产",
+                        leftValue = if (masked) maskedMoney else MoneyFormatter.formatCents(
+                            cents = state.overview.totalAssetsCents,
+                            currencySymbol = state.currencySymbol
+                        ),
+                        leftAccent = dreamColors.income,
+                        leftIconRes = LucideR.drawable.lucide_ic_landmark,
+                        rightTitle = "总负债",
+                        rightValue = if (masked) maskedMoney else MoneyFormatter.formatCents(
+                            cents = state.overview.totalLiabilitiesCents,
+                            currencySymbol = state.currencySymbol
+                        ),
+                        rightAccent = dreamColors.expense,
+                        rightIconRes = LucideR.drawable.lucide_ic_credit_card
+                    )
+                }
+
+                items(
+                    items = state.overview.groups,
+                    key = { it.type.name },
+                    contentType = { "account_group" }
+                ) { group ->
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        DreamSectionHeader(
+                            title = group.type.label,
+                            trailingText = if (masked) "${group.accounts.size} 个账户" else MoneyFormatter.formatCents(
+                                group.totalCents,
+                                state.currencySymbol
+                            )
+                        )
+                        DreamSectionCard {
+                            group.accounts.forEachIndexed { idx, acc ->
+                                AccountRow(
+                                    account = acc,
+                                    currencySymbol = state.currencySymbol,
+                                    privacyMaskEnabled = masked,
+                                    onClick = {
+                                        editingAccount = acc
+                                        showAccountDialog = true
+                                    }
+                                )
+                                if (idx < group.accounts.lastIndex) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(start = 68.dp, end = 16.dp),
+                                        thickness = 0.6.dp,
+                                        color = MiuixTheme.colorScheme.dividerLine
+                                    )
+                                }
                             }
                         }
                     }
@@ -275,9 +429,171 @@ fun AssetsScreen(
 }
 
 @Composable
+private fun CompactNetWorthStrip(
+    netWorthText: String,
+    totalAssetsText: String,
+    totalLiabilitiesText: String,
+    accountCount: Int,
+    privacyMaskEnabled: Boolean,
+    onTogglePrivacy: () -> Unit
+) {
+    val dreamColors = LocalDreamColors.current
+    val isDark = dreamColors.isDark
+    val containerBase = lerp(
+        MiuixTheme.colorScheme.surfaceContainer,
+        MiuixTheme.colorScheme.primaryContainer,
+        if (isDark) 0.42f else 0.56f
+    )
+    val shape = RoundedRectangle(20.dp)
+    val rimBrush = Brush.verticalGradient(
+        listOf(
+            Color.White.copy(alpha = if (isDark) 0.16f else 0.80f),
+            MiuixTheme.colorScheme.primary.copy(alpha = 0.10f)
+        )
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(containerBase)
+            .border(0.8.dp, rimBrush, shape)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "当前净资产 · $accountCount 张账户卡",
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = netWorthText,
+                    color = MiuixTheme.colorScheme.onSurface,
+                    style = TextStyle(
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.4).sp,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(Capsule())
+                    .background(MiuixTheme.colorScheme.surface.copy(alpha = 0.62f))
+                    .clickable(onClick = onTogglePrivacy),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    painter = painterResource(
+                        if (privacyMaskEnabled) LucideR.drawable.lucide_ic_eye_off
+                        else LucideR.drawable.lucide_ic_eye
+                    ),
+                    contentDescription = if (privacyMaskEnabled) "显示金额" else "隐藏金额",
+                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(dreamColors.income)
+                )
+                Text(
+                    text = "总资产 $totalAssetsText",
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    style = TextStyle(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = "tnum"
+                    )
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(dreamColors.expense)
+                )
+                Text(
+                    text = "总负债 $totalLiabilitiesText",
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    style = TextStyle(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = "tnum"
+                    )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WalletFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val bg = if (selected) {
+        MiuixTheme.colorScheme.primary
+    } else {
+        MiuixTheme.colorScheme.surfaceContainer
+    }
+    val fg = if (selected) {
+        MiuixTheme.colorScheme.onPrimary
+    } else {
+        MiuixTheme.colorScheme.onSurfaceVariantSummary
+    }
+    Box(
+        modifier = Modifier
+            .clip(Capsule())
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 7.dp)
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+        )
+    }
+}
+
+@Composable
 private fun AccountRow(
     account: AccountModel,
     currencySymbol: String,
+    privacyMaskEnabled: Boolean,
     onClick: () -> Unit
 ) {
     val dreamColors = LocalDreamColors.current
@@ -311,7 +627,10 @@ private fun AccountRow(
         }
         Spacer(modifier = Modifier.width(10.dp))
         Text(
-            text = MoneyFormatter.formatCents(account.balanceCents, currencySymbol),
+            text = if (privacyMaskEnabled) "${currencySymbol}••••" else MoneyFormatter.formatCents(
+                account.balanceCents,
+                currencySymbol
+            ),
             color = if (account.balanceCents < 0L) dreamColors.expense else MiuixTheme.colorScheme.onSurface,
             style = TextStyle(
                 fontSize = 16.sp,
@@ -342,11 +661,12 @@ private fun AccountEditorDialog(
     var selectedIcon by remember(show, existing) { mutableStateOf(existing?.iconKey ?: "wallet") }
     var selectedColor by remember(show, existing) { mutableLongStateOf(existing?.accentColorArgb ?: 0xFF0D84FFL) }
     var includeInNetWorth by remember(show, existing) { mutableStateOf(existing?.includeInNetWorth ?: true) }
+    var showCustomColorPicker by remember(show, existing) { mutableStateOf(false) }
     var errorMsg by remember(show, existing) { mutableStateOf<String?>(null) }
 
     OverlayDialog(
         show = show,
-        title = if (existing == null) "新建账户" else "编辑账户",
+        title = if (existing == null) "新建账户卡" else "编辑账户卡",
         onDismissRequest = onDismiss
     ) {
         Column(
@@ -360,6 +680,44 @@ private fun AccountEditorDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Live mini card-face preview
+                val previewStart = lerp(Color(selectedColor), Color(0xFF0E1726), 0.34f)
+                val previewEnd = lerp(Color(selectedColor), Color(0xFF0A0F1A), 0.62f)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedRectangle(14.dp))
+                        .background(Brush.linearGradient(listOf(previewStart, previewEnd)))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(CategoryIconRegistry.resolve(selectedIcon)),
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = name.ifBlank { "卡面实时预览" },
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = selectedType.label,
+                        color = Color.White.copy(alpha = 0.8f),
+                        fontSize = 11.sp
+                    )
+                }
+
                 TextField(
                     value = name,
                     onValueChange = {
@@ -420,7 +778,7 @@ private fun AccountEditorDialog(
                 }
 
                 Text(
-                    text = "图标与色标",
+                    text = "图标与卡面色",
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     fontSize = 12.sp
                 )
@@ -448,21 +806,52 @@ private fun AccountEditorDialog(
                     }
                 }
 
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(CategoryIconRegistry.selectableAccentColors) { argb ->
-                        val active = argb == selectedColor
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .background(Color(argb))
-                                .then(
-                                    if (active) Modifier.border(2.5.dp, MiuixTheme.colorScheme.onSurface, CircleShape)
-                                    else Modifier
-                                )
-                                .clickable { selectedColor = argb }
-                        )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        items(CategoryIconRegistry.selectableAccentColors) { argb ->
+                            val active = argb == selectedColor
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(argb))
+                                    .then(
+                                        if (active) Modifier.border(2.5.dp, MiuixTheme.colorScheme.onSurface, CircleShape)
+                                        else Modifier
+                                    )
+                                    .clickable { selectedColor = argb }
+                            )
+                        }
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (showCustomColorPicker) "收起调色" else "自由调色",
+                        color = LocalDreamColors.current.accentBlue,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable { showCustomColorPicker = !showCustomColorPicker }
+                    )
+                }
+
+                AnimatedVisibility(visible = showCustomColorPicker) {
+                    OkHsvColorPicker(
+                        color = Color(selectedColor),
+                        onColorChanged = { picked ->
+                            selectedColor = picked.copy(alpha = 1f).toArgb().toLong() and 0xFFFFFFFFL
+                        },
+                        showPreview = false,
+                        hapticEffect = SliderDefaults.SliderHapticEffect.Step,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                    )
                 }
 
                 SwitchPreference(

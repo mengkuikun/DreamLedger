@@ -17,9 +17,31 @@ enum class AccountType(val label: String, val isLiability: Boolean = false) {
 
 enum class ThemeMode(val label: String) {
     SYSTEM("跟随系统"),
-    LIGHT("浅色模式"),
-    DARK("深色模式"),
-    MONET_SYSTEM("Monet 动态取色")
+    LIGHT("浅色"),
+    DARK("深色")
+}
+
+enum class DreamPaletteStyle(val label: String, val displayName: String) {
+    TONAL_SPOT("TonalSpot", "TonalSpot（柔和色调）"),
+    VIBRANT("Vibrant", "Vibrant（鲜明活力）"),
+    EXPRESSIVE("Expressive", "Expressive（表现主义）"),
+    NEUTRAL("Neutral", "Neutral（克制中性）"),
+    FIDELITY("Fidelity", "Fidelity（高保真）"),
+    CONTENT("Content", "Content（内容贴合）"),
+    MONOCHROME("Monochrome", "Monochrome（极简黑白）"),
+    RAINBOW("Rainbow", "Rainbow（彩虹）"),
+    FRUIT_SALAD("FruitSalad", "FruitSalad（果味撞色）")
+}
+
+enum class DreamColorSpec(val label: String, val displayName: String) {
+    SPEC_2021("SPEC_2021", "SPEC_2021（经典标准）"),
+    SPEC_2025("SPEC_2025", "SPEC_2025（新代增强）")
+}
+
+enum class SubPageTransitionStyle(val label: String, val summary: String) {
+    KERNELSU_REVEAL("整页滑出揭开", "澎湃原生整页推拉，侧滑返回完整透出上一页"),
+    SCALE_PREVIEW("缩放悬浮预览", "侧滑返回时当前页圆角缩放浮起，预览底层页面"),
+    OFF("关闭预测性动画", "关闭跟手预览，采用简洁直接返回")
 }
 
 enum class GlassMode(val label: String, val subtitle: String) {
@@ -135,14 +157,40 @@ data class AssetsOverview(
     val groups: List<AccountGroup>
 )
 
+enum class BudgetAlertLevel {
+    HEALTHY,
+    WARNING,
+    EXCEEDED
+}
+
+@Immutable
+data class MonthlyBudgetProgress(
+    val budgetCents: Long,
+    val spentCents: Long,
+    val remainingCents: Long,
+    val dailyAllowanceCents: Long,
+    val progressRatio: Float,
+    val percentageInt: Int,
+    val alertLevel: BudgetAlertLevel
+)
+
 @Immutable
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val monetEnabled: Boolean = false,
+    val monetKeyColorArgb: Long = 0L, // 0L = follow Android wallpaper Monet color
+    val monetPaletteStyle: DreamPaletteStyle = DreamPaletteStyle.TONAL_SPOT,
+    val monetColorSpec: DreamColorSpec = DreamColorSpec.SPEC_2021,
     val glassMode: GlassMode = GlassMode.FULL_LIQUID,
     val highRefreshRateEnabled: Boolean = true,
     val showFpsHud: Boolean = false,
     val hapticsEnabled: Boolean = true,
     val scrollEndHapticsEnabled: Boolean = true,
     val verboseDebugLogEnabled: Boolean = false,
-    val currencySymbol: String = "¥"
+    val currencySymbol: String = "¥",
+    val onboardingCompleted: Boolean = false,
+    val monthlyBudgetCents: Long = 0L,
+    val privacyMaskEnabled: Boolean = false,
+    val assetsWalletViewEnabled: Boolean = true,
+    val subPageTransitionStyle: SubPageTransitionStyle = SubPageTransitionStyle.KERNELSU_REVEAL
 )

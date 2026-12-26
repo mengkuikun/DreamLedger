@@ -74,6 +74,12 @@ interface TransactionDao {
     )
     fun observeBetween(startMillis: Long, endMillis: Long): Flow<List<TransactionEntity>>
 
+    @Query(
+        "SELECT * FROM transactions WHERE accountId = :accountId OR targetAccountId = :accountId " +
+            "ORDER BY occurredAt DESC, id DESC LIMIT :limit"
+    )
+    fun observeRecentForAccount(accountId: Long, limit: Int): Flow<List<TransactionEntity>>
+
     @Query("SELECT * FROM transactions ORDER BY occurredAt DESC, id DESC")
     suspend fun getAll(): List<TransactionEntity>
 

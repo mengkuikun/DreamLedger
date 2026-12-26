@@ -28,4 +28,11 @@
 - **双通道独立触感与边缘轻震**：`DreamAppShell` 分别提供 `LocalHapticFeedback`（「底栏与控件触感」）与 `LocalScrollEndHapticsEnabled` + `LocalSystemHapticFeedback`（「列表触顶/触底轻震」）；底栏 `remember` 闭包内必须用 `rememberUpdatedState(LocalHapticFeedback.current)` 读取以实时响应开关变化；主列表统一挂 `.dreamScrollEndHaptic()`（因 `MiuixTheme` 已全局提供 `MiuixOverscrollFactory`，切勿再叠加 `.overScrollVertical()`）。
 - **软键盘防压扁与焦点协同**：含 `TextField` 的 `OverlayDialog` 统一采用「`weight(1f, fill = false).verticalScroll(...)` 表单区 + 固定 `heightIn(min = 46.dp)` 底部按钮行」避免键盘压扁按钮；`RecordEditorSheet` 备注框须配置 `ImeAction.Done` 并在点击自定义键盘/控件或收起键盘时立即 `focusManager.clearFocus(force = true)`。
 - **Vico 3 防闪退**：月度 `LineCartesianLayer` ↔ 年度 `ColumnCartesianLayer` 切换必须用 `key(period)` 隔离 `CartesianChartHost`，`StatsViewModel` 用单个 `flatMapLatest` 原子发射查询参数与快照。
+- **KernelSU 柔光顶卡、Monet 引擎与资产循环弧线翻卡堆**：
+  - `DreamTheme` 统一驱动 Miuix `ThemeController`（6 档 `ColorSchemeMode` × 强调色 `keyColor` × 9 种 `ThemePaletteStyle` × `Spec2021`/`Spec2025`），并将 `MiuixTheme.colorScheme.primary` 动态注入 `DreamSemanticColors.accentBlue`。
+  - `HeroStatusCard` 基于 `MiuixTheme.colorScheme` 派生低饱和 Tonal 容器色并使用 `PressFeedbackType.Tilt`；主卡点击进统计、右上角预算胶囊专门设预算。
+  - `WalletCardDeck` 采用原创「循环弧线翻卡堆」（`WalletDeckPhysics`，最多 3 层卡背微边，上/下滑沿顶部正弦弧无限循环翻卡，顶点 `t = 0.5` 交接层级零闪跳），卡片舞台独占垂直手势，下方常驻联动显示焦点账户快捷操作与最近 3 笔流水。
+- **聚光灯引导与原生 `miuix-nav` (`NavDisplay`) 导航栈**：
+  - `OnboardingAnchorRegistry` 仅在 `isCapturing == true` 时递增 `revision`；跨 Tab 切换保留 `lastValidCutout`，第 6 步自动滚动设置列表且高亮框封顶 44% 视口防重叠。
+  - 二级页面栈统一由 `top.yukonga.miuix.kmp:miuix-nav-android:0.9.4` 的 `NavDisplay` + `rememberNavSystemCornerRadius()` 驱动（临界阻尼弹簧 + 整像素对齐 + `-25%` 视差 + 零跳闪 1:1 预测性返回）；`DreamRoute.Main` 内严格保持 `Layer 1`（`layerBackdrop`）与 `Layer 2`（`SplitLiquidGlassDock`）为兄弟节点，支持「整页滑出揭开 / 缩放悬浮预览 / 关闭预测性动画」三档可选。
 - **高刷验收工具**：保留 `HighRefreshRateController` 与设置页可选 `FpsOverlayHud`。

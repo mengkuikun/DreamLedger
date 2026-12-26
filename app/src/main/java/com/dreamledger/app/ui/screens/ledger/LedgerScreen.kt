@@ -1,8 +1,10 @@
 package com.dreamledger.app.ui.screens.ledger
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,13 +14,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +45,7 @@ import com.composables.icons.lucide.R as LucideR
 import com.dreamledger.app.domain.model.DailyTransactionGroup
 import com.dreamledger.app.domain.model.TransactionRecord
 import com.dreamledger.app.domain.model.TransactionType
+import com.dreamledger.app.domain.util.AmountExpressionEvaluator
 import com.dreamledger.app.domain.util.MoneyFormatter
 import com.dreamledger.app.ui.components.calendar.AnimatedPeriodPill
 import com.dreamledger.app.ui.components.calendar.MonthYearPickerDialog
@@ -47,14 +54,23 @@ import com.dreamledger.app.ui.components.kernelsu.DreamSectionCard
 import com.dreamledger.app.ui.components.kernelsu.DreamSectionHeader
 import com.dreamledger.app.ui.components.kernelsu.HeroStatusCard
 import com.dreamledger.app.ui.components.kernelsu.MetricPairCards
+import com.dreamledger.app.ui.components.kernelsu.MonthlyBudgetHeroFooter
+import com.dreamledger.app.ui.components.onboarding.LocalOnboardingRegistry
+import com.dreamledger.app.ui.components.onboarding.OnboardingTarget
+import com.dreamledger.app.ui.components.onboarding.onboardingTarget
 import com.dreamledger.app.ui.theme.CategoryIconRegistry
 import com.dreamledger.app.ui.theme.LocalDreamColors
 import com.dreamledger.app.ui.util.dreamScrollEndHaptic
 import com.kyant.shapes.Capsule
+import com.kyant.shapes.RoundedRectangle
+import kotlinx.coroutines.delay
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.time.Instant
 import java.time.ZoneId
@@ -67,11 +83,25 @@ fun LedgerScreen(
     viewModel: LedgerViewModel,
     bottomContentPadding: Dp,
     onEditTransaction: (Long) -> Unit,
+    onOpenStats: (TransactionType) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val dreamColors = LocalDreamColors.current
+    val onboardingRegistry = LocalOnboardingRegistry.current
     var showMonthPicker by remember { mutableStateOf(false) }
+    var showBudgetDialog by remember { mutableStateOf(false) }
+    var quickActionRecord by remember { mutableStateOf<TransactionRecord?>(null) }
+
+    LaunchedEffect(state.feedbackMessage) {
+        if (state.feedbackMessage != null) {
+            delay(2400L)
+            viewModel.consumeFeedback()
+        }
+    }
+
+    val masked = state.privacyMaskEnabled
+    val maskedMoney = "${state.currencySymbol}••••"
 
     Column(
         modifier = modifier
@@ -79,7 +109,7 @@ fun LedgerScreen(
             .background(MiuixTheme.colorScheme.surface)
             .statusBarsPadding()
     ) {
-        // KernelSU-style crisp top bar with unified animated Month picker capsule & search toggle
+        // KernelSU-style crisp top bar with animated Month picker capsule & search toggle
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -89,7 +119,8 @@ fun LedgerScreen(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.onboardingTarget(OnboardingTarget.LEDGER_PERIOD_BAR, onboardingRegistry)
             ) {
                 Text(
                     text = "夢账",
@@ -122,6 +153,25 @@ fun LedgerScreen(
                     contentDescription = "搜索账单",
                     tint = MiuixTheme.colorScheme.onSurface,
                     modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        state.feedbackMessage?.let { msg ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 8.dp)
+                    .clip(RoundedRectangle(14.dp))
+                    .background(dreamColors.accentBlue.copy(alpha = 0.14f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = msg,
+                    color = dreamColors.accentBlue,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
                 )
             }
         }
@@ -164,34 +214,108 @@ fun LedgerScreen(
                     summary.netCents >= 0L -> "收支盈余 · 本月已记 ${summary.transactionCount} 笔"
                     else -> "支出偏高 · 本月已记 ${summary.transactionCount} 笔"
                 }
-                HeroStatusCard(
-                    title = "${summary.year}年${summary.month}月结余",
-                    primaryValue = MoneyFormatter.formatCents(
+                val primaryReadout = if (masked) {
+                    maskedMoney
+                } else {
+                    MoneyFormatter.formatCents(
                         cents = summary.netCents,
                         currencySymbol = state.currencySymbol,
                         showPositiveSign = summary.netCents > 0L
-                    ),
+                    )
+                }
+
+                HeroStatusCard(
+                    title = "${summary.year}年${summary.month}月结余",
+                    primaryValue = primaryReadout,
                     statusLabel = statusText,
-                    iconRes = LucideR.drawable.lucide_ic_sparkles
+                    iconRes = LucideR.drawable.lucide_ic_sparkles,
+                    onClick = { onOpenStats(TransactionType.EXPENSE) },
+                    trailingAction = {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .clip(Capsule())
+                                    .background(MiuixTheme.colorScheme.surface.copy(alpha = 0.62f))
+                                    .clickable { showBudgetDialog = true }
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(LucideR.drawable.lucide_ic_target),
+                                    contentDescription = "设置月度预算",
+                                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = if (state.monthlyBudgetCents > 0L) "改预算" else "设预算",
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(Capsule())
+                                    .background(MiuixTheme.colorScheme.surface.copy(alpha = 0.62f))
+                                    .clickable(onClick = viewModel::togglePrivacyMask),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    painter = painterResource(
+                                        if (masked) LucideR.drawable.lucide_ic_eye_off
+                                        else LucideR.drawable.lucide_ic_eye
+                                    ),
+                                    contentDescription = if (masked) "显示金额" else "隐藏金额",
+                                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    },
+                    footerContent = state.budgetProgress?.let { progress ->
+                        {
+                            MonthlyBudgetHeroFooter(
+                                budget = progress,
+                                currencySymbol = state.currencySymbol,
+                                privacyMaskEnabled = masked
+                            )
+                        }
+                    }
                 )
             }
 
             item(key = "metric_pair", contentType = "metrics") {
                 MetricPairCards(
                     leftTitle = "本月支出",
-                    leftValue = MoneyFormatter.formatCents(
-                        cents = state.summary.expenseCents,
-                        currencySymbol = state.currencySymbol
-                    ),
+                    leftValue = if (masked) {
+                        maskedMoney
+                    } else {
+                        MoneyFormatter.formatCents(
+                            cents = state.summary.expenseCents,
+                            currencySymbol = state.currencySymbol
+                        )
+                    },
                     leftAccent = dreamColors.expense,
                     leftIconRes = LucideR.drawable.lucide_ic_receipt_text,
                     rightTitle = "本月收入",
-                    rightValue = MoneyFormatter.formatCents(
-                        cents = state.summary.incomeCents,
-                        currencySymbol = state.currencySymbol
-                    ),
+                    rightValue = if (masked) {
+                        maskedMoney
+                    } else {
+                        MoneyFormatter.formatCents(
+                            cents = state.summary.incomeCents,
+                            currencySymbol = state.currencySymbol
+                        )
+                    },
                     rightAccent = dreamColors.income,
-                    rightIconRes = LucideR.drawable.lucide_ic_trending_up
+                    rightIconRes = LucideR.drawable.lucide_ic_trending_up,
+                    onLeftClick = { onOpenStats(TransactionType.EXPENSE) },
+                    onRightClick = { onOpenStats(TransactionType.INCOME) }
                 )
             }
 
@@ -234,7 +358,9 @@ fun LedgerScreen(
                     DailyTransactionCard(
                         group = group,
                         currencySymbol = state.currencySymbol,
-                        onRecordClick = onEditTransaction
+                        privacyMaskEnabled = masked,
+                        onRecordClick = onEditTransaction,
+                        onRecordLongClick = { rec -> quickActionRecord = rec }
                     )
                 }
             }
@@ -249,22 +375,228 @@ fun LedgerScreen(
         onDismiss = { showMonthPicker = false },
         onConfirm = { y, m -> viewModel.selectYearMonth(y, m) }
     )
+
+    MonthlyBudgetDialog(
+        show = showBudgetDialog,
+        currentBudgetCents = state.monthlyBudgetCents,
+        currencySymbol = state.currencySymbol,
+        onDismiss = { showBudgetDialog = false },
+        onSave = { cents ->
+            viewModel.setMonthlyBudgetCents(cents)
+            showBudgetDialog = false
+        }
+    )
+
+    val activeQuickRecord = quickActionRecord
+    OverlayDialog(
+        show = activeQuickRecord != null,
+        title = activeQuickRecord?.category?.name ?: "账单快捷操作",
+        summary = activeQuickRecord?.let { rec ->
+            val amt = MoneyFormatter.formatCents(rec.amountCents, state.currencySymbol)
+            if (rec.note.isNotBlank()) "${rec.account.name} · $amt · ${rec.note}" else "${rec.account.name} · $amt"
+        },
+        onDismissRequest = { quickActionRecord = null }
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedRectangle(14.dp))
+                    .background(dreamColors.accentBlue.copy(alpha = 0.12f))
+                    .clickable {
+                        activeQuickRecord?.let(viewModel::duplicateTransactionNow)
+                        quickActionRecord = null
+                    }
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    painter = painterResource(LucideR.drawable.lucide_ic_copy_plus),
+                    contentDescription = null,
+                    tint = dreamColors.accentBlue,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "再来一笔（按当前时间入账）",
+                        color = dreamColors.accentBlue,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "复制金额、分类、账户与备注，适合高频复购",
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedRectangle(14.dp))
+                    .background(dreamColors.expense.copy(alpha = 0.11f))
+                    .clickable {
+                        activeQuickRecord?.let(viewModel::deleteTransaction)
+                        quickActionRecord = null
+                    }
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    painter = painterResource(LucideR.drawable.lucide_ic_trash_2),
+                    contentDescription = null,
+                    tint = dreamColors.expense,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "删除这笔账单（自动回滚账户余额）",
+                    color = dreamColors.expense,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            Spacer(modifier = Modifier.height(2.dp))
+            TextButton(
+                text = "取消",
+                onClick = { quickActionRecord = null },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 46.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun MonthlyBudgetDialog(
+    show: Boolean,
+    currentBudgetCents: Long,
+    currencySymbol: String,
+    onDismiss: () -> Unit,
+    onSave: (Long) -> Unit
+) {
+    var budgetText by remember(show, currentBudgetCents) {
+        mutableStateOf(
+            if (currentBudgetCents > 0L) {
+                MoneyFormatter.formatPlainCents(currentBudgetCents).replace(",", "").removeSuffix(".00")
+            } else {
+                ""
+            }
+        )
+    }
+
+    OverlayDialog(
+        show = show,
+        title = "设置月度支出预算",
+        summary = "设置后将在账单页顶部卡片展示预算进度与剩余日均可用；留空或填 0 可关闭。",
+        onDismissRequest = onDismiss
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                TextField(
+                    value = budgetText,
+                    onValueChange = { budgetText = it.take(12) },
+                    label = "月度预算金额（如 3000，单位 $currencySymbol）",
+                    useLabelAsPlaceholder = true,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf("2000", "3000", "5000", "8000").forEach { preset ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(Capsule())
+                                .background(MiuixTheme.colorScheme.surface)
+                                .clickable { budgetText = preset }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "$currencySymbol$preset",
+                                color = MiuixTheme.colorScheme.onSurface,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 46.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (currentBudgetCents > 0L) {
+                    TextButton(
+                        text = "关闭预算",
+                        onClick = { onSave(0L) },
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                    TextButton(
+                        text = "取消",
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                TextButton(
+                    text = "保存",
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    onClick = {
+                        val trimmed = budgetText.trim()
+                        val cents = if (trimmed.isEmpty()) 0L else {
+                            (AmountExpressionEvaluator.evaluateToCents(trimmed) ?: 0L).coerceAtLeast(0L)
+                        }
+                        onSave(cents)
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
 }
 
 @Composable
 private fun DailyTransactionCard(
     group: DailyTransactionGroup,
     currencySymbol: String,
-    onRecordClick: (Long) -> Unit
+    privacyMaskEnabled: Boolean,
+    onRecordClick: (Long) -> Unit,
+    onRecordLongClick: (TransactionRecord) -> Unit
 ) {
-    val summaryParts = buildList {
-        if (group.expenseCents > 0L) {
-            add("支 ${MoneyFormatter.formatCompactCents(group.expenseCents, currencySymbol)}")
-        }
-        if (group.incomeCents > 0L) {
-            add("收 ${MoneyFormatter.formatCompactCents(group.incomeCents, currencySymbol)}")
-        }
-    }.joinToString("  ")
+    val summaryParts = if (privacyMaskEnabled) {
+        "${group.records.size} 笔"
+    } else {
+        buildList {
+            if (group.expenseCents > 0L) {
+                add("支 ${MoneyFormatter.formatCompactCents(group.expenseCents, currencySymbol)}")
+            }
+            if (group.incomeCents > 0L) {
+                add("收 ${MoneyFormatter.formatCompactCents(group.incomeCents, currencySymbol)}")
+            }
+        }.joinToString("  ")
+    }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         DreamSectionHeader(
@@ -276,7 +608,9 @@ private fun DailyTransactionCard(
                 TransactionRow(
                     record = record,
                     currencySymbol = currencySymbol,
-                    onClick = { onRecordClick(record.id) }
+                    privacyMaskEnabled = privacyMaskEnabled,
+                    onClick = { onRecordClick(record.id) },
+                    onLongClick = { onRecordLongClick(record) }
                 )
                 if (index < group.records.lastIndex) {
                     HorizontalDivider(
@@ -290,11 +624,14 @@ private fun DailyTransactionCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TransactionRow(
     record: TransactionRecord,
     currencySymbol: String,
-    onClick: () -> Unit
+    privacyMaskEnabled: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
     val dreamColors = LocalDreamColors.current
     val timeLabel = Instant.ofEpochMilli(record.occurredAt)
@@ -330,15 +667,18 @@ private fun TransactionRow(
     }
 
     val (amountText, amountColor) = when (record.type) {
-        TransactionType.EXPENSE -> "-${MoneyFormatter.formatCents(record.amountCents, currencySymbol)}" to MiuixTheme.colorScheme.onSurface
-        TransactionType.INCOME -> "+${MoneyFormatter.formatCents(record.amountCents, currencySymbol)}" to dreamColors.income
-        TransactionType.TRANSFER -> MoneyFormatter.formatCents(record.amountCents, currencySymbol) to dreamColors.transfer
+        TransactionType.EXPENSE -> (if (privacyMaskEnabled) "-${currencySymbol}••" else "-${MoneyFormatter.formatCents(record.amountCents, currencySymbol)}") to MiuixTheme.colorScheme.onSurface
+        TransactionType.INCOME -> (if (privacyMaskEnabled) "+${currencySymbol}••" else "+${MoneyFormatter.formatCents(record.amountCents, currencySymbol)}") to dreamColors.income
+        TransactionType.TRANSFER -> (if (privacyMaskEnabled) "${currencySymbol}••" else MoneyFormatter.formatCents(record.amountCents, currencySymbol)) to dreamColors.transfer
     }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

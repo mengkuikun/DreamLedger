@@ -38,13 +38,13 @@
 
 | 模块 | 路径（`app/src/main/java/com/dreamledger/app/` 下） | 职责 |
 | --- | --- | --- |
-| 应用入口与外壳 | `MainActivity.kt`, `ui/DreamAppShell.kt`, `ui/theme/DreamTheme.kt` | 单一 `MiuixTheme`、全局触感开关、`layerBackdrop`、DeepLink 路由 |
-| 液态玻璃底栏 | `ui/components/glass/{SplitLiquidGlassDock,LiquidGlassPhysics,LiquidGlassSurface}.kt` | 4-Tab 折射胶囊 + `+` 按钮、对称果冻物理、API 26–33+ 三级降级 |
-| 四大主页面 | `ui/screens/{ledger,stats,assets,settings}/` | 账单、Vico 3 统计、资产对账、设置/WebDAV/导入预览/诊断日志 |
-| 记账与口语解析 | `ui/screens/editor/`, `domain/util/NaturalLanguageBillParser.kt` | 手动编辑器、长按 `+` 口语批量记账、计算器表达式求值 |
+| 应用入口与外壳 | `MainActivity.kt`, `ui/DreamAppShell.kt`, `ui/theme/DreamTheme.kt` | 单一 `MiuixTheme`、双通道触感、`layerBackdrop`、设置二级页、聚光灯引导、DeepLink |
+| 液态玻璃底栏与引导 | `ui/components/glass/`, `ui/components/onboarding/` | 4-Tab 折射胶囊 + `+` 按钮、对称果冻物理、零开销聚光灯新手引导 |
+| 四大主页面与卡包 | `ui/screens/{ledger,stats,assets,settings}/` | 账单（含预算/长按菜单）、Vico 3 统计、资产实体卡包（Wallet Deck）、设置及二级页 |
+| 记账与口语解析 | `ui/screens/editor/`, `domain/util/{NaturalLanguageBillParser,MonthlyBudgetCalculator}.kt` | 手动编辑器、长按 `+` 口语批量记账、计算器与月度预算精算 |
 | 数据与持久化 | `data/local/{DreamDatabase,DatabaseSeeder}.kt`, `data/local/{entity,dao}/`, `data/repository/LedgerRepository.kt` | Room v3（`MIGRATION_1_2`, `MIGRATION_2_3`）、事务原子余额同步 |
 | 账单导入与云备份 | `data/importer/ExternalBillImporter.kt`, `data/backup/{WebDavClient,WebDavBackupRepository,BackupManager}.kt` | 微信 `.xlsx`/`.csv` & 支付宝 `.csv` 零依赖解析、OkHttp WebDAV、AES-GCM 加密 |
-| 诊断日志与安全 | `core/logging/DreamLogger.kt`, `core/security/KeystoreCrypto.kt` | 环形落盘日志（自动脱敏）、Keystore 加密 |
+| 诊断、安全与 CI | `core/logging/DreamLogger.kt`, `core/security/KeystoreCrypto.kt`, `.github/workflows/android-ci-release.yml` | 环形脱敏日志、Keystore 加密、CI 单测与 `v*` 标签自动发布挂包 |
 
 ---
 

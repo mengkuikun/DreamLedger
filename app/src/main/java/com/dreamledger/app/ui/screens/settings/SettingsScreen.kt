@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -51,13 +52,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.composables.icons.lucide.R as LucideR
+import com.dreamledger.app.BuildConfig
 import com.dreamledger.app.core.logging.DreamLogLevel
-import com.dreamledger.app.domain.model.GlassMode
-import com.dreamledger.app.domain.model.ThemeMode
 import com.dreamledger.app.domain.model.TransactionType
-import com.dreamledger.app.ui.components.glass.describeDeviceGlassCapability
 import com.dreamledger.app.ui.components.kernelsu.DreamSectionCard
 import com.dreamledger.app.ui.components.kernelsu.DreamSectionHeader
+import com.dreamledger.app.ui.components.onboarding.LocalOnboardingRegistry
+import com.dreamledger.app.ui.components.onboarding.OnboardingTarget
+import com.dreamledger.app.ui.components.onboarding.onboardingTarget
 import com.dreamledger.app.ui.theme.CategoryIconRegistry
 import com.dreamledger.app.ui.theme.LocalDreamColors
 import com.dreamledger.app.ui.util.dreamScrollEndHaptic
@@ -86,16 +88,25 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     maxRefreshRateHz: Int,
     bottomContentPadding: Dp,
+    scrollToDataSectionSignal: Int = 0,
+    onOpenSubPage: (SettingsSubPage) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val dreamColors = LocalDreamColors.current
+    val onboardingRegistry = LocalOnboardingRegistry.current
+    val listState = rememberLazyListState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    LaunchedEffect(scrollToDataSectionSignal) {
+        if (scrollToDataSectionSignal > 0) {
+            listState.animateScrollToItem(index = 2)
+        }
+    }
+
     var showClearConfirm by remember { mutableStateOf(false) }
     var showAddCategoryDialog by remember { mutableStateOf(false) }
-    var showOpenSourceDialog by remember { mutableStateOf(false) }
     var showWebDavDialog by remember { mutableStateOf(false) }
     var showExternalImportDialog by remember { mutableStateOf(false) }
     var showDebugLogDialog by remember { mutableStateOf(false) }
@@ -172,11 +183,18 @@ fun SettingsScreen(
         }
     }
 
-    val themeModes = remember { ThemeMode.entries }
-    val glassModes = remember { GlassMode.entries }
     val currencies = remember { listOf("¥" to "人民币 (¥)", "$" to "美元 ($)", "€" to "欧元 (€)", "HK$" to "港币 (HK$)") }
     val errorLogCount = remember(state.logEntries) {
         state.logEntries.count { it.level == DreamLogLevel.ERROR }
+    }
+    val themeSummary = remember(state.preferences) {
+        val prefs = state.preferences
+        val monetPart = if (prefs.monetEnabled) {
+            "Monet · ${prefs.monetPaletteStyle.label}"
+        } else {
+            "经典配色"
+        }
+        "${prefs.themeMode.label} · $monetPart · ${prefs.glassMode.label}"
     }
 
     Column(
@@ -219,6 +237,7 @@ fun SettingsScreen(
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .dreamScrollEndHaptic(),
@@ -232,30 +251,12 @@ fun SettingsScreen(
         ) {
             item(key = "section_appearance", contentType = "pref_group") {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    DreamSectionHeader(title = "外观与高刷性能")
+                    DreamSectionHeader(title = "外观、触感与高刷")
                     DreamSectionCard {
-                        OverlayDropdownPreference(
-                            title = "主题外观",
-                            summary = "支持澎湃浅色、AMOLED 纯黑与 Monet 动态取色",
-                            items = themeModes.map { it.label },
-                            selectedIndex = themeModes.indexOf(state.preferences.themeMode).coerceAtLeast(0),
-                            onSelectedIndexChange = { idx ->
-                                viewModel.setThemeMode(themeModes[idx])
-                            }
-                        )
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            thickness = 0.6.dp,
-                            color = MiuixTheme.colorScheme.dividerLine
-                        )
-                        OverlayDropdownPreference(
-                            title = "液态玻璃底栏材质",
-                            summary = describeDeviceGlassCapability(),
-                            items = glassModes.map { it.label },
-                            selectedIndex = glassModes.indexOf(state.preferences.glassMode).coerceAtLeast(0),
-                            onSelectedIndexChange = { idx ->
-                                viewModel.setGlassMode(glassModes[idx])
-                            }
+                        ArrowPreference(
+                            title = "主题与外观设置",
+                            summary = themeSummary,
+                            onClick = { onOpenSubPage(SettingsSubPage.THEME) }
                         )
                         HorizontalDivider(
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -334,7 +335,11 @@ fun SettingsScreen(
             }
 
             item(key = "section_data", contentType = "pref_group") {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onboardingTarget(OnboardingTarget.SETTINGS_DATA_CARD, onboardingRegistry)
+                ) {
                     DreamSectionHeader(title = "数据备份、云同步与导入")
                     DreamSectionCard {
                         ArrowPreference(
@@ -416,19 +421,9 @@ fun SettingsScreen(
                             color = MiuixTheme.colorScheme.dividerLine
                         )
                         ArrowPreference(
-                            title = "开源库致谢",
-                            summary = "miuix · Kyant0/AndroidLiquidGlass · Shapes · Lucide · Vico",
-                            onClick = { showOpenSourceDialog = true }
-                        )
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            thickness = 0.6.dp,
-                            color = MiuixTheme.colorScheme.dividerLine
-                        )
-                        ArrowPreference(
-                            title = "版本信息",
-                            summary = "夢账 v1.0.0 · 原生 Jetpack Compose + 120/144Hz 高刷架构",
-                            onClick = {}
+                            title = "关于夢账",
+                            summary = "v${BuildConfig.VERSION_NAME} · 更新日志、使用引导与开源库致谢",
+                            onClick = { onOpenSubPage(SettingsSubPage.ABOUT) }
                         )
                     }
                 }
@@ -536,11 +531,6 @@ fun SettingsScreen(
         },
         onClearLogs = viewModel::clearDiagnosticLogs,
         onDismiss = { showDebugLogDialog = false }
-    )
-
-    OpenSourceCreditsDialog(
-        show = showOpenSourceDialog,
-        onDismiss = { showOpenSourceDialog = false }
     )
 }
 
@@ -661,59 +651,6 @@ private fun AddCustomCategoryDialog(
                     modifier = Modifier.weight(1f)
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun OpenSourceCreditsDialog(
-    show: Boolean,
-    onDismiss: () -> Unit
-) {
-    val credits = remember {
-        listOf(
-            "miuix" to "compose-miuix-ui/miuix · HyperOS 风格 Compose UI",
-            "AndroidLiquidGlass / Backdrop" to "Kyant0/AndroidLiquidGlass · 真·液态玻璃折射引擎",
-            "Shapes (Capsule 继任库)" to "Kyant0/Shapes · G2 连续超椭圆平滑圆角",
-            "Lucide Icons" to "lucide-icons/lucide · 极简线性矢量图标体系",
-            "Vico 3" to "patrykandpatrick/vico · Compose 折线/柱状/环形图表",
-            "OkHttp 5" to "square/okhttp · RFC 4918 WebDAV 云同步网络引擎",
-            "AndroidX Jetpack & Hilt" to "Room · DataStore · Navigation · Hilt · ProfileInstaller"
-        )
-    }
-
-    OverlayDialog(
-        show = show,
-        title = "第三方开源库致谢",
-        summary = "衷心感谢以下优秀开源项目对「夢账」的支撑",
-        onDismissRequest = onDismiss
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            credits.forEach { (lib, desc) ->
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = lib,
-                        color = MiuixTheme.colorScheme.onSurface,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = desc,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        fontSize = 12.sp
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            TextButton(
-                text = "关闭",
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                onClick = onDismiss,
-                modifier = Modifier.fillMaxWidth()
-            )
         }
     }
 }

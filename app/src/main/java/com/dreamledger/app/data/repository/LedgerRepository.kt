@@ -102,6 +102,32 @@ class LedgerRepository @Inject constructor(
         }
     }.flowOn(Dispatchers.Default)
 
+    fun observeRecentTransactionsForAccount(
+        accountId: Long,
+        limit: Int = 3
+    ): Flow<List<TransactionRecord>> = combine(
+        transactionDao.observeRecentForAccount(accountId, limit),
+        accountDao.observeAll(),
+        categoryDao.observeAll()
+    ) { transactions, accounts, categories ->
+        val accountMap = accounts.associateBy({ it.id }, { it.toModel() })
+        val categoryMap = categories.associateBy({ it.id }, { it.toModel() })
+        transactions.mapNotNull { tx ->
+            val account = accountMap[tx.accountId] ?: return@mapNotNull null
+            TransactionRecord(
+                id = tx.id,
+                type = runCatching { TransactionType.valueOf(tx.type) }.getOrDefault(TransactionType.EXPENSE),
+                amountCents = tx.amountCents,
+                category = tx.categoryId?.let { categoryMap[it] },
+                account = account,
+                targetAccount = tx.targetAccountId?.let { accountMap[it] },
+                note = tx.note,
+                occurredAt = tx.occurredAt,
+                createdAt = tx.createdAt
+            )
+        }
+    }.flowOn(Dispatchers.Default)
+
     fun observeStats(
         period: StatsPeriod,
         year: Int,
