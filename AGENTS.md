@@ -76,4 +76,5 @@
 
 - **交付前必验证**：未跑完 `./gradlew testDebugUnitTest` + `./gradlew assembleDebug`（涉及依赖/混淆/资源/出包时加跑 `assembleRelease`）严禁宣称“已完成/已修复”；保持 0 编译警告、0 Lint 错误。
 - **同步演进文档**：每当新增表迁移、踩到新的平台/库坑或变更核心交互时，顺手更新本文件或对应 `docs/agent/*.md`，防止规范过时。
+- **长对话主动提醒与交接（防上下文腐化）**：虽然 Agent 看不到精确 token 百分比，但每当检测到**刚经历系统上下文压缩**、或**单会话已完成完整版本/大功能里程碑且轮数较长**时，须**主动提醒用户**说明当前对话已偏长，并询问是否要先覆写 [`HANDOFF.md`](HANDOFF.md) 推送至 GitHub 后开启新对话继续下一阶段。
 - **Git 提交格式（仅在用户要求提交时使用）**：Conventional Commits（`feat:` / `fix:` / `perf:` / `refactor:` / `docs:` / `chore:`），正文简明列出原因、范围与验证结果。
