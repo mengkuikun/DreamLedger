@@ -136,6 +136,7 @@ fun DreamAppShell(
     var manualOnboardingReplay by remember { mutableStateOf(false) }
     var onboardingDismissedThisSession by remember { mutableStateOf(false) }
     var scrollSettingsToDataSignal by remember { mutableIntStateOf(0) }
+    var onboardingForceWalletPreview by remember { mutableStateOf(false) }
 
     val ledgerViewModel: LedgerViewModel = hiltViewModel()
     val statsViewModel: StatsViewModel = hiltViewModel()
@@ -298,7 +299,8 @@ fun DreamAppShell(
                                             onEditTransaction = { txId ->
                                                 editorViewModel.startEdit(txId)
                                                 showEditor = true
-                                            }
+                                            },
+                                            forceWalletPreviewForOnboarding = showOnboarding && onboardingForceWalletPreview
                                         )
                                         DreamTab.SETTINGS -> SettingsScreen(
                                             viewModel = settingsViewModel,
@@ -390,11 +392,13 @@ fun DreamAppShell(
                     registry = onboardingRegistry,
                     onRequestTab = { tab -> selectedTab = tab },
                     onPrepareStep = { step ->
+                        onboardingForceWalletPreview = (step.target == OnboardingTarget.ASSETS_WALLET_DECK)
                         if (step.target == OnboardingTarget.SETTINGS_DATA_CARD) {
                             scrollSettingsToDataSignal++
                         }
                     },
                     onFinish = {
+                        onboardingForceWalletPreview = false
                         manualOnboardingReplay = false
                         onboardingDismissedThisSession = true
                         settingsViewModel.setOnboardingCompleted(true)

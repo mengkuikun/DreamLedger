@@ -7,6 +7,14 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,8 +46,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,6 +66,8 @@ import com.dreamledger.app.ui.util.dreamScrollEndHaptic
 import com.kyant.shapes.Capsule
 import com.kyant.shapes.RoundedRectangle
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -62,12 +75,28 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.PressFeedbackType
 
 enum class SettingsSubPage {
     THEME,
     ABOUT,
     CHANGELOG,
     OPEN_SOURCE
+}
+
+@Composable
+internal fun SettingsLeadingIcon(
+    @androidx.annotation.DrawableRes iconRes: Int,
+    tint: Color = MiuixTheme.colorScheme.onBackground
+) {
+    Icon(
+        painter = painterResource(iconRes),
+        contentDescription = null,
+        tint = tint,
+        modifier = Modifier
+            .padding(end = 16.dp)
+            .size(24.dp)
+    )
 }
 
 @Composable
@@ -212,6 +241,7 @@ fun AboutSubScreen(
                         ArrowPreference(
                             title = "更新日志",
                             summary = "查看 v${BuildConfig.VERSION_NAME} 及历史版本演进时间线",
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_new_releases) },
                             onClick = onOpenChangelog
                         )
                         HorizontalDivider(
@@ -220,8 +250,9 @@ fun AboutSubScreen(
                             color = MiuixTheme.colorScheme.dividerLine
                         )
                         ArrowPreference(
-                            title = "第三方开源库致谢",
-                            summary = "miuix · AndroidLiquidGlass · Shapes · Lucide · Vico · OkHttp",
+                            title = "开源协议与第三方致谢",
+                            summary = "本项目采用 Apache-2.0 · 致谢 miuix、AndroidLiquidGlass、Lucide、Vico、OkHttp",
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_balance) },
                             onClick = onOpenOpenSource
                         )
                         HorizontalDivider(
@@ -232,6 +263,7 @@ fun AboutSubScreen(
                         ArrowPreference(
                             title = "重新体验使用引导",
                             summary = "30 秒聚光灯导览底栏拖拽、口语多笔记账与实体卡包",
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_explore) },
                             onClick = { showReplayConfirm = true }
                         )
                     }
@@ -245,6 +277,7 @@ fun AboutSubScreen(
                         ArrowPreference(
                             title = "复制设备与版本摘要",
                             summary = "快速复制版本号、系统 API、刷新率与液态玻璃能力，便于反馈排查",
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_content_copy) },
                             onClick = {
                                 val summary = buildString {
                                     appendLine("App: 夢账 DreamLedger v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
@@ -266,6 +299,7 @@ fun AboutSubScreen(
                         ArrowPreference(
                             title = "GitHub 项目主页",
                             summary = "github.com/mengkuikun/DreamLedger",
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_github) },
                             onClick = {
                                 openExternalUrl(context, "https://github.com/mengkuikun/DreamLedger")
                             }
@@ -310,7 +344,10 @@ fun ChangelogSubScreen(
     modifier: Modifier = Modifier
 ) {
     val dreamColors = LocalDreamColors.current
+    val haptic = LocalHapticFeedback.current
     val releases = remember { ChangelogRegistry.releases }
+    // Default all collapsed + strict accordion (opening another release collapses the current one)
+    var expandedVersion by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = modifier
@@ -329,17 +366,33 @@ fun ChangelogSubScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             itemsIndexed(releases, key = { _, rel -> rel.version }) { index, release ->
-                var expanded by remember(release.version) { mutableStateOf(index <= 1) }
+                val expanded = expandedVersion == release.version
                 val isLatest = index == 0
+                val chevronRotation by animateFloatAsState(
+                    targetValue = if (expanded) 180f else 0f,
+                    animationSpec = spring(
+                        dampingRatio = 0.82f,
+                        stiffness = Spring.StiffnessMedium
+                    ),
+                    label = "changelog_chevron_rot"
+                )
 
-                DreamSectionCard(
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
                     cornerRadius = 20.dp,
-                    insideMargin = PaddingValues(16.dp)
+                    insideMargin = PaddingValues(16.dp),
+                    colors = CardDefaults.defaultColors(
+                        color = MiuixTheme.colorScheme.surfaceContainer
+                    ),
+                    pressFeedbackType = PressFeedbackType.Sink,
+                    showIndication = false,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        expandedVersion = if (expanded) null else release.version
+                    }
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { expanded = !expanded },
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -391,13 +444,12 @@ fun ChangelogSubScreen(
                                 fontSize = 12.sp
                             )
                             Icon(
-                                painter = painterResource(
-                                    if (expanded) LucideR.drawable.lucide_ic_chevron_up
-                                    else LucideR.drawable.lucide_ic_chevron_down
-                                ),
+                                painter = painterResource(LucideR.drawable.lucide_ic_chevron_down),
                                 contentDescription = null,
                                 tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .graphicsLayer { rotationZ = chevronRotation }
                             )
                         }
                     }
@@ -410,7 +462,21 @@ fun ChangelogSubScreen(
                         lineHeight = 19.sp
                     )
 
-                    AnimatedVisibility(visible = expanded) {
+                    AnimatedVisibility(
+                        visible = expanded,
+                        enter = expandVertically(
+                            animationSpec = spring(
+                                dampingRatio = 0.85f,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        ) + fadeIn(tween(180)),
+                        exit = shrinkVertically(
+                            animationSpec = spring(
+                                dampingRatio = 0.90f,
+                                stiffness = Spring.StiffnessMedium
+                            )
+                        ) + fadeOut(tween(140))
+                    ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -492,12 +558,19 @@ fun OpenSourceSubScreen(
             }
 
             items(credits, key = { it.name }) { credit ->
-                DreamSectionCard(cornerRadius = 18.dp) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 18.dp,
+                    insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    colors = CardDefaults.defaultColors(
+                        color = MiuixTheme.colorScheme.surfaceContainer
+                    ),
+                    pressFeedbackType = PressFeedbackType.Sink,
+                    showIndication = false,
+                    onClick = { openExternalUrl(context, credit.url) }
+                ) {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { openExternalUrl(context, credit.url) }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(

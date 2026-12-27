@@ -67,19 +67,56 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      - name: Decode Release Keystore (if GitHub Secrets are configured)
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 || secrets.SIGNING_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.KEYSTORE_PASSWORD || secrets.SIGNING_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.SIGNING_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASSWORD || secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          if [[ -n "${KEYSTORE_B64}" && -n "${STORE_PASS}" && -n "${KEY_ALIAS}" && -n "${KEY_PASS}" ]]; then
+            KEYSTORE_PATH="${RUNNER_TEMP}/dreamledger-release.jks"
+            printf '%s' "${KEYSTORE_B64}" | tr -d '\r\n ' | base64 --decode > "${KEYSTORE_PATH}"
+            echo "SIGNING_KEYSTORE_PATH=${KEYSTORE_PATH}" >> "${GITHUB_ENV}"
+            echo "SIGNING_LABEL=正式永久签名（支持后续无缝覆盖升级）" >> "${GITHUB_ENV}"
+            echo "Release keystore decoded successfully."
+          else
+            echo "SIGNING_LABEL=临时测试签名（未配置 GitHub Secrets；正式版切换永久签名时需先备份后卸载重装）" >> "${GITHUB_ENV}"
+            echo "::warning::Release signing secrets not fully configured; falling back to debug keystore."
+          fi
+
       - name: Build Release R8 APK
+        env:
+          SIGNING_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || secrets.SIGNING_KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.SIGNING_KEY_PASSWORD }}
         run: ./gradlew assembleRelease --console=plain
 
-      - name: Prepare versioned APK and SHA-256 checksum
+      - name: Clean up decoded Release Keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/dreamledger-release.jks"
+
+      - name: Prepare versioned APK, SHA-256 checksum, and signing cert fingerprint
         env:
           TAG_NAME: ${{ github.ref_name }}
         run: |
           mkdir -p release_assets
           APK_NAME="DreamLedger-${TAG_NAME}-release.apk"
-          cp app/build/outputs/apk/release/app-release.apk "release_assets/${APK_NAME}"
+          APK_PATH="release_assets/${APK_NAME}"
+          cp app/build/outputs/apk/release/app-release.apk "${APK_PATH}"
           (cd release_assets && sha256sum "${APK_NAME}" > SHA256SUMS.txt)
           ls -lh release_assets/
           cat release_assets/SHA256SUMS.txt
+
+          APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "${APKSIGNER}" ]]; then
+            CERT_RAW="$("${APKSIGNER}" verify --print-certs "${APK_PATH}" | grep -m1 'SHA-256 digest:' | awk '{print $NF}' | tr '[:lower:]' '[:upper:]' || true)"
+            if [[ -n "${CERT_RAW}" ]]; then
+              CERT_FP="$(echo "${CERT_RAW}" | sed 's/../&:/g; s/:$//')"
+              echo "SIGNING_CERT_SHA256=${CERT_FP}" >> "${GITHUB_ENV}"
+              echo "Verified APK signing certificate SHA-256: ${CERT_FP}"
+            fi
+          fi
 
       - name: Create or update GitHub Release with APK attachment
         env:
@@ -90,6 +127,10 @@ jobs:
           SUM_PATH="release_assets/SHA256SUMS.txt"
           SHA_VALUE="$(awk '{print $1}' "${SUM_PATH}")"
           SIZE_HUMAN="$(du -h "${APK_PATH}" | awk '{print $1}')"
+          CERT_LINE=""
+          if [[ -n "${SIGNING_CERT_SHA256:-}" ]]; then
+            CERT_LINE="| **签名证书 SHA-256** | \`${SIGNING_CERT_SHA256}\` |"
+          fi
 
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
             gh release upload "${TAG_NAME}" "${APK_PATH}" "${SUM_PATH}" --clobber
@@ -108,8 +149,10 @@ jobs:
           | :--- | :--- |
           | **安装包** | \`DreamLedger-${TAG_NAME}-release.apk\` |
           | **文件大小** | \`${SIZE_HUMAN}\` |
-          | **SHA-256** | \`${SHA_VALUE}\` |
-          | **详细变更** | 请查看仓库根目录 \`CHANGELOG.md\` 或 App 内「设置 → 更新日志」 |
+          | **签名类型** | ${SIGNING_LABEL} |
+          ${CERT_LINE}
+          | **APK SHA-256** | \`${SHA_VALUE}\` |
+          | **详细变更** | 请查看仓库根目录 \`CHANGELOG.md\` 或 App 内「设置 → 关于夢账 → 更新日志」 |
           EOF
           )"
           fi

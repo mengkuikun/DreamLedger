@@ -60,10 +60,18 @@ data class SettingsUiState(
     val accounts: List<AccountModel> = emptyList(),
     val categories: List<CategoryModel> = emptyList(),
     val importBatches: List<ImportBatchEntity> = emptyList(),
+    val hasDemoData: Boolean = false,
     val webDav: WebDavUiState = WebDavUiState(),
     val externalImport: ExternalImportUiState = ExternalImportUiState(),
     val logEntries: List<DreamLogEntry> = emptyList(),
     val statusBanner: String? = null
+)
+
+private data class SettingsLedgerMeta(
+    val accounts: List<AccountModel>,
+    val categories: List<CategoryModel>,
+    val importBatches: List<ImportBatchEntity>,
+    val hasDemoData: Boolean
 )
 
 @HiltViewModel
@@ -88,9 +96,15 @@ class SettingsViewModel @Inject constructor(
     private val ledgerMetaFlow = combine(
         ledgerRepository.observeAccounts(),
         ledgerRepository.observeCategories(),
-        ledgerRepository.observeImportBatches()
-    ) { accounts, categories, batches ->
-        Triple(accounts, categories, batches)
+        ledgerRepository.observeImportBatches(),
+        ledgerRepository.observeHasDemoData()
+    ) { accounts, categories, batches, hasDemoData ->
+        SettingsLedgerMeta(
+            accounts = accounts,
+            categories = categories,
+            importBatches = batches,
+            hasDemoData = hasDemoData
+        )
     }
 
     private val primarySettingsFlow = combine(
@@ -109,9 +123,10 @@ class SettingsViewModel @Inject constructor(
     ) { (prefs, meta, webDav), importState, logs, banner ->
         SettingsUiState(
             preferences = prefs,
-            accounts = meta.first,
-            categories = meta.second,
-            importBatches = meta.third,
+            accounts = meta.accounts,
+            categories = meta.categories,
+            importBatches = meta.importBatches,
+            hasDemoData = meta.hasDemoData,
             webDav = webDav,
             externalImport = importState,
             logEntries = logs,
@@ -242,6 +257,42 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             ledgerRepository.deleteCustomCategory(category.id)
             bannerFlow.value = "已删除自定义分类「${category.name}」"
+        }
+    }
+
+    fun loadDemoData() {
+        viewModelScope.launch {
+            runCatching {
+                ledgerRepository.loadDemoData()
+            }.onSuccess { inserted ->
+                if (inserted > 0) {
+                    DreamLogger.i("Settings", "Loaded reversible demo batch ($inserted tx)", alwaysRecord = true)
+                    bannerFlow.value = "已加载 $inserted 笔演示账单（可随时在设置中无损撤回）"
+                } else {
+                    bannerFlow.value = "演示账单已加载，无需重复添加"
+                }
+            }.onFailure { err ->
+                DreamLogger.e("Settings", "Load demo batch failed", err)
+                bannerFlow.value = "加载演示数据失败：${err.message}"
+            }
+        }
+    }
+
+    fun undoDemoData() {
+        viewModelScope.launch {
+            runCatching {
+                ledgerRepository.undoDemoData()
+            }.onSuccess { removed ->
+                if (removed > 0) {
+                    DreamLogger.i("Settings", "Undid demo batch ($removed tx)", alwaysRecord = true)
+                    bannerFlow.value = "已无损撤回 $removed 笔演示账单并还原对应余额"
+                } else {
+                    bannerFlow.value = "当前没有可撤回的演示账单"
+                }
+            }.onFailure { err ->
+                DreamLogger.e("Settings", "Undo demo batch failed", err)
+                bannerFlow.value = "撤回演示数据失败：${err.message}"
+            }
         }
     }
 

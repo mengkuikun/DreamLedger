@@ -105,6 +105,7 @@ fun SettingsScreen(
         }
     }
 
+    var showDemoConfirm by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showAddCategoryDialog by remember { mutableStateOf(false) }
     var showWebDavDialog by remember { mutableStateOf(false) }
@@ -256,6 +257,7 @@ fun SettingsScreen(
                         ArrowPreference(
                             title = "主题与外观设置",
                             summary = themeSummary,
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_palette) },
                             onClick = { onOpenSubPage(SettingsSubPage.THEME) }
                         )
                         HorizontalDivider(
@@ -267,7 +269,8 @@ fun SettingsScreen(
                             checked = state.preferences.hapticsEnabled,
                             onCheckedChange = viewModel::setHapticsEnabled,
                             title = "底栏与控件触感",
-                            summary = "控制底栏拖拽/点按、记账计算器与日历的轻微震动反馈"
+                            summary = "控制底栏拖拽/点按、记账计算器与日历的轻微震动反馈",
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_vibration) }
                         )
                         HorizontalDivider(
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -278,7 +281,8 @@ fun SettingsScreen(
                             checked = state.preferences.scrollEndHapticsEnabled,
                             onCheckedChange = viewModel::setScrollEndHapticsEnabled,
                             title = "列表触顶/触底轻震",
-                            summary = "页面列表快速滑到顶部或底部边界时触发单次轻微震动"
+                            summary = "页面列表快速滑到顶部或底部边界时触发单次轻微震动",
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_swap_vert) }
                         )
                         HorizontalDivider(
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -289,7 +293,8 @@ fun SettingsScreen(
                             checked = state.preferences.highRefreshRateEnabled,
                             onCheckedChange = viewModel::setHighRefreshRate,
                             title = "高刷优先模式",
-                            summary = "当前屏幕最高支持 ${maxRefreshRateHz}Hz，自动请求最高刷新率渲染"
+                            summary = "当前屏幕最高支持 ${maxRefreshRateHz}Hz，自动请求最高刷新率渲染",
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_speed) }
                         )
                         HorizontalDivider(
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -300,7 +305,8 @@ fun SettingsScreen(
                             checked = state.preferences.showFpsHud,
                             onCheckedChange = viewModel::setShowFpsHud,
                             title = "实时帧率监测浮标（FPS HUD）",
-                            summary = "在顶部角落实时显示当前 FPS 与 P95 帧耗时，用于性能验收"
+                            summary = "在顶部角落实时显示当前 FPS 与 P95 帧耗时，用于性能验收",
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_insights) }
                         )
                     }
                 }
@@ -314,6 +320,7 @@ fun SettingsScreen(
                             .coerceAtLeast(0)
                         OverlayDropdownPreference(
                             title = "货币符号",
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_payments) },
                             items = currencies.map { it.second },
                             selectedIndex = currentCurrencyIdx,
                             onSelectedIndexChange = { idx ->
@@ -328,6 +335,7 @@ fun SettingsScreen(
                         ArrowPreference(
                             title = "新增自定义分类",
                             summary = "当前共 ${state.categories.size} 个收支分类，可选 Lucide 矢量图标",
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_category) },
                             onClick = { showAddCategoryDialog = true }
                         )
                     }
@@ -335,35 +343,41 @@ fun SettingsScreen(
             }
 
             item(key = "section_data", contentType = "pref_group") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onboardingTarget(OnboardingTarget.SETTINGS_DATA_CARD, onboardingRegistry)
-                ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     DreamSectionHeader(title = "数据备份、云同步与导入")
                     DreamSectionCard {
-                        ArrowPreference(
-                            title = "微信 / 支付宝账单导入",
-                            summary = "解析官方 .xlsx / .csv 对账单，自动分类去重，内置 dreamledger://add 协议",
-                            onClick = {
-                                viewModel.clearExternalImportState()
-                                showExternalImportDialog = true
-                            }
-                        )
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            thickness = 0.6.dp,
-                            color = MiuixTheme.colorScheme.dividerLine
-                        )
-                        ArrowPreference(
-                            title = "WebDAV 云备份与恢复",
-                            summary = if (state.webDav.config.isConfigured) {
-                                "已配置 ${state.webDav.config.remoteDir} · 支持坚果云 / Nextcloud / Alist"
-                            } else {
-                                "配置坚果云、Nextcloud 或自建 WebDAV，加密保存凭据并随时云端还原"
-                            },
-                            onClick = { showWebDavDialog = true }
-                        )
+                        // Focused anchor wraps ONLY the top 2 core rows (Import + WebDAV) so Step 6
+                        // spotlight cutout aligns cleanly on full row boundaries without mid-line clipping.
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onboardingTarget(OnboardingTarget.SETTINGS_DATA_CARD, onboardingRegistry)
+                        ) {
+                            ArrowPreference(
+                                title = "微信 / 支付宝账单导入",
+                                summary = "解析官方 .xlsx / .csv 对账单，自动分类去重，内置 dreamledger://add 协议",
+                                startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_receipt_long) },
+                                onClick = {
+                                    viewModel.clearExternalImportState()
+                                    showExternalImportDialog = true
+                                }
+                            )
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                thickness = 0.6.dp,
+                                color = MiuixTheme.colorScheme.dividerLine
+                            )
+                            ArrowPreference(
+                                title = "WebDAV 云备份与恢复",
+                                summary = if (state.webDav.config.isConfigured) {
+                                    "已配置 ${state.webDav.config.remoteDir} · 支持坚果云 / Nextcloud / Alist"
+                                } else {
+                                    "配置坚果云、Nextcloud 或自建 WebDAV，加密保存凭据并随时云端还原"
+                                },
+                                startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_cloud_sync) },
+                                onClick = { showWebDavDialog = true }
+                            )
+                        }
                         HorizontalDivider(
                             modifier = Modifier.padding(horizontal = 16.dp),
                             thickness = 0.6.dp,
@@ -371,7 +385,8 @@ fun SettingsScreen(
                         )
                         ArrowPreference(
                             title = "导出 JSON 本地备份",
-                            summary = "完整导出账户、分类与所有历史账单",
+                            summary = "完整导出账户、分类、账单、导入批次、商户规则与预算配置",
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_archive) },
                             onClick = {
                                 exportLauncher.launch("DreamLedger_${LocalDate.now()}.json")
                             }
@@ -383,7 +398,8 @@ fun SettingsScreen(
                         )
                         ArrowPreference(
                             title = "从 JSON 备份恢复",
-                            summary = "导入先前导出的夢账备份文件",
+                            summary = "导入先前导出的夢账备份文件（向下兼容 v1 / v2）",
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_settings_backup_restore) },
                             onClick = {
                                 importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                             }
@@ -394,8 +410,42 @@ fun SettingsScreen(
                             color = MiuixTheme.colorScheme.dividerLine
                         )
                         ArrowPreference(
-                            title = "清空演示账单与余额",
-                            summary = "清空所有交易记录并将账户余额归零，开启全新记账",
+                            title = if (state.hasDemoData) "撤回演示数据" else "加载演示数据体验",
+                            summary = if (state.hasDemoData) {
+                                "仅移除演示批次流水并精确还原对应余额，不影响你的真实账单"
+                            } else {
+                                "写入 16 笔体验账单，随时可一键无损撤回、绝不污染真实账单"
+                            },
+                            startAction = {
+                                SettingsLeadingIcon(
+                                    iconRes = if (state.hasDemoData) {
+                                        com.dreamledger.app.R.drawable.ic_pref_undo
+                                    } else {
+                                        com.dreamledger.app.R.drawable.ic_pref_science
+                                    },
+                                    tint = if (state.hasDemoData) {
+                                        MiuixTheme.colorScheme.primary
+                                    } else {
+                                        MiuixTheme.colorScheme.onBackground
+                                    }
+                                )
+                            },
+                            onClick = { showDemoConfirm = true }
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            thickness = 0.6.dp,
+                            color = MiuixTheme.colorScheme.dividerLine
+                        )
+                        ArrowPreference(
+                            title = "清空所有账单与余额",
+                            summary = "清空全部交易与导入记录并将账户余额归零，开启全新记账",
+                            startAction = {
+                                SettingsLeadingIcon(
+                                    iconRes = com.dreamledger.app.R.drawable.ic_pref_delete_forever,
+                                    tint = dreamColors.expense
+                                )
+                            },
                             onClick = { showClearConfirm = true }
                         )
                     }
@@ -413,6 +463,7 @@ fun SettingsScreen(
                             } else {
                                 "自动捕获崩溃与异常（已记录 ${state.logEntries.size} 条），便于精准排查问题"
                             },
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_bug_report) },
                             onClick = { showDebugLogDialog = true }
                         )
                         HorizontalDivider(
@@ -423,11 +474,47 @@ fun SettingsScreen(
                         ArrowPreference(
                             title = "关于夢账",
                             summary = "v${BuildConfig.VERSION_NAME} · 更新日志、使用引导与开源库致谢",
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_info) },
                             onClick = { onOpenSubPage(SettingsSubPage.ABOUT) }
                         )
                     }
                 }
             }
+        }
+    }
+
+    OverlayDialog(
+        show = showDemoConfirm,
+        title = if (state.hasDemoData) "撤回演示数据？" else "加载演示数据体验？",
+        summary = if (state.hasDemoData) {
+            "将仅删除带演示批次标记的体验流水，并按分精确回滚对应账户余额，你记录的真实账单与余额完全不受影响。"
+        } else {
+            "将写入 16 笔带独立批次标记的演示账单用于体验统计图表与卡包效果；体验完可随时点击「撤回演示数据」无损还原，绝不污染真实账单。"
+        },
+        onDismissRequest = { showDemoConfirm = false }
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            TextButton(
+                text = "取消",
+                onClick = { showDemoConfirm = false },
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(
+                text = if (state.hasDemoData) "确认撤回" else "加载体验",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = {
+                    showDemoConfirm = false
+                    if (state.hasDemoData) {
+                        viewModel.undoDemoData()
+                    } else {
+                        viewModel.loadDemoData()
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 

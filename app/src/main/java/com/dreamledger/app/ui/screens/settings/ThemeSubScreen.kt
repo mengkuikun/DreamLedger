@@ -177,7 +177,8 @@ fun ThemeSubScreen(
                             checked = preferences.monetEnabled,
                             onCheckedChange = onSetMonetEnabled,
                             title = "启用 Monet 颜色",
-                            summary = "支持浅色、深色与跟随系统全模式动态莫奈取色"
+                            summary = "支持浅色、深色与跟随系统全模式动态莫奈取色",
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_auto_awesome) }
                         )
 
                         AnimatedVisibility(visible = preferences.monetEnabled) {
@@ -199,6 +200,7 @@ fun ThemeSubScreen(
                                                 .padStart(6, '0')
                                         }"
                                     },
+                                    startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_colorize) },
                                     items = presetLabels,
                                     selectedIndex = selectedAccentIdx.coerceIn(0, presetLabels.lastIndex),
                                     onSelectedIndexChange = { idx ->
@@ -267,6 +269,7 @@ fun ThemeSubScreen(
                                 OverlayDropdownPreference(
                                     title = "色彩风格",
                                     summary = preferences.monetPaletteStyle.displayName,
+                                    startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_style) },
                                     items = paletteStyles.map { it.label },
                                     selectedIndex = paletteStyles.indexOf(preferences.monetPaletteStyle).coerceAtLeast(0),
                                     onSelectedIndexChange = { idx ->
@@ -281,6 +284,7 @@ fun ThemeSubScreen(
                                 OverlayDropdownPreference(
                                     title = "色彩标准",
                                     summary = preferences.monetColorSpec.displayName,
+                                    startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_tune) },
                                     items = colorSpecs.map { it.label },
                                     selectedIndex = colorSpecs.indexOf(preferences.monetColorSpec).coerceAtLeast(0),
                                     onSelectedIndexChange = { idx ->
@@ -301,6 +305,7 @@ fun ThemeSubScreen(
                         OverlayDropdownPreference(
                             title = "液态玻璃底栏材质",
                             summary = describeDeviceGlassCapability(),
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_layers) },
                             items = glassModes.map { it.label },
                             selectedIndex = glassModes.indexOf(preferences.glassMode).coerceAtLeast(0),
                             onSelectedIndexChange = { idx -> onSetGlassMode(glassModes[idx]) }
@@ -313,6 +318,7 @@ fun ThemeSubScreen(
                         OverlayDropdownPreference(
                             title = "二级页返回动效",
                             summary = preferences.subPageTransitionStyle.summary,
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_animation) },
                             items = transitionStyles.map { it.label },
                             selectedIndex = transitionStyles.indexOf(preferences.subPageTransitionStyle).coerceAtLeast(0),
                             onSelectedIndexChange = { idx -> onSetSubPageTransitionStyle(transitionStyles[idx]) }

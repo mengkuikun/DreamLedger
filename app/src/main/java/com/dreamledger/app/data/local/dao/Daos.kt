@@ -89,6 +89,12 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions WHERE importBatchId = :batchId")
     suspend fun getByBatchId(batchId: String): List<TransactionEntity>
 
+    @Query("SELECT COUNT(*) FROM transactions WHERE importBatchId = :batchId")
+    fun observeCountByBatchId(batchId: String): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE importBatchId = :batchId")
+    suspend fun countByBatchId(batchId: String): Int
+
     @Query("SELECT externalTxKey FROM transactions WHERE externalTxKey IS NOT NULL")
     suspend fun getAllExternalTxKeys(): List<String>
 
@@ -130,6 +136,9 @@ interface ImportBatchDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: ImportBatchEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(entities: List<ImportBatchEntity>)
 
     @Query("DELETE FROM import_batches WHERE batchId = :batchId")
     suspend fun deleteById(batchId: String)

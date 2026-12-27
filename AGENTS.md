@@ -30,6 +30,7 @@
 ```
 
 - **APK 输出**：`app/build/outputs/apk/debug/app-debug.apk`、`app/build/outputs/apk/release/app-release.apk`
+- **Release 正式签名**：本地通过环境变量 `SIGNING_KEYSTORE_PATH`、`SIGNING_KEYSTORE_PASSWORD`、`SIGNING_KEY_ALIAS`、`SIGNING_KEY_PASSWORD` 启用；GitHub Actions 自动读取 `KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`（同时兼容 `SIGNING_*` 前缀）并输出签名证书 SHA-256 指纹；未配置时自动回退 `debug` 签名，密钥严禁入库。
 - **Room Schema 导出**：`app/schemas/com.dreamledger.app.data.local.DreamDatabase/{1,2,3}.json`（每次新增 `Migration` 必须与导出的最新 JSON 逐字段核对）
 
 ---

@@ -121,16 +121,16 @@ val DreamOnboardingSteps: List<OnboardingStepSpec> = listOf(
         id = "assets_wallet",
         requiredTab = DreamTab.ASSETS,
         target = OnboardingTarget.ASSETS_WALLET_DECK,
-        title = "实体卡包（上下滑切卡）",
-        description = "上下拖拽卡片丝滑切换焦点账户，点按抽卡置顶查看最近流水与快捷转账；右上角可随时切回列表。",
+        title = "实体卡包 · 圆弧上下切卡",
+        description = "上下滑动或轻点后方卡片即可循环翻牌切换账户，下方实时展示快捷操作与最近 3 笔流水；点击右上角按钮可随时切换分组列表。",
         iconRes = LucideR.drawable.lucide_ic_wallet_cards
     ),
     OnboardingStepSpec(
         id = "settings_sync",
         requiredTab = DreamTab.SETTINGS,
         target = OnboardingTarget.SETTINGS_DATA_CARD,
-        title = "账单导入与 WebDAV 加密备份",
-        description = "支持离线导入微信/支付宝对账单（自动学习分类并支持整批撤销），也可配置 WebDAV 云端加密同步。",
+        title = "账单导入与加密备份",
+        description = "支持离线导入微信/支付宝对账单（自动学习商户分类并支持整批撤销）、本地 JSON 与 WebDAV 云同步，还可随时加载或无损撤回演示数据。",
         iconRes = LucideR.drawable.lucide_ic_shield_check
     )
 )

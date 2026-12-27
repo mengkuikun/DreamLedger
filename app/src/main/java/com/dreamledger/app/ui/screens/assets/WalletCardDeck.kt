@@ -102,6 +102,7 @@ fun WalletCardDeck(
     onQuickExpense: (Long) -> Unit,
     onEditTransaction: (Long) -> Unit,
     onCreateAccount: () -> Unit,
+    deckStageModifier: Modifier = Modifier,
     modifier: Modifier = Modifier
 ) {
     val dreamColors = LocalDreamColors.current
@@ -114,7 +115,7 @@ fun WalletCardDeck(
             modifier = modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
-            DreamSectionCard(modifier = Modifier.padding(horizontal = 4.dp)) {
+            DreamSectionCard(modifier = Modifier.padding(horizontal = 4.dp).then(deckStageModifier)) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -206,6 +207,7 @@ fun WalletCardDeck(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(deckBoxHeightDp.dp)
+                .then(deckStageModifier)
                 .pointerInput(dragPixelsPerFlip) {
                     val velocityTracker = VelocityTracker()
                     var apexTickEmitted = false

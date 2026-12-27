@@ -4,8 +4,12 @@ import androidx.room.withTransaction
 import com.dreamledger.app.data.local.DreamDatabase
 import com.dreamledger.app.data.local.entity.AccountEntity
 import com.dreamledger.app.data.local.entity.CategoryEntity
+import com.dreamledger.app.data.local.entity.ImportBatchEntity
+import com.dreamledger.app.data.local.entity.MerchantRuleEntity
 import com.dreamledger.app.data.local.entity.TransactionEntity
+import com.dreamledger.app.data.preferences.UserPreferencesRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -18,10 +22,13 @@ data class BackupPayload(
     val exportedAt: Long,
     val accounts: List<BackupAccount>,
     val categories: List<BackupCategory>,
-    val transactions: List<BackupTransaction>
+    val transactions: List<BackupTransaction>,
+    val importBatches: List<BackupImportBatch> = emptyList(),
+    val merchantRules: List<BackupMerchantRule> = emptyList(),
+    val settings: BackupSettings? = null
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 1
+        const val CURRENT_SCHEMA_VERSION = 2
     }
 }
 
@@ -65,6 +72,33 @@ data class BackupTransaction(
     val externalTxKey: String? = null
 )
 
+@Serializable
+data class BackupImportBatch(
+    val batchId: String,
+    val platform: String,
+    val fileName: String,
+    val importedCount: Int,
+    val expenseCents: Long,
+    val incomeCents: Long,
+    val importedAt: Long,
+    val affectsBalance: Boolean = true
+)
+
+@Serializable
+data class BackupMerchantRule(
+    val merchantKey: String,
+    val type: String,
+    val categoryId: Long,
+    val accountId: Long? = null,
+    val updatedAt: Long = 0L
+)
+
+@Serializable
+data class BackupSettings(
+    val monthlyBudgetCents: Long = 0L,
+    val currencySymbol: String = "¥"
+)
+
 object BackupSerializer {
     private val json = Json {
         prettyPrint = true
@@ -85,7 +119,8 @@ object BackupSerializer {
 
 @Singleton
 class BackupManager @Inject constructor(
-    private val database: DreamDatabase
+    private val database: DreamDatabase,
+    private val preferencesRepository: UserPreferencesRepository
 ) {
     suspend fun exportToJson(): String = withContext(Dispatchers.IO) {
         val accounts = database.accountDao().getAll().map {
@@ -128,12 +163,43 @@ class BackupManager @Inject constructor(
                 externalTxKey = it.externalTxKey
             )
         }
+        val importBatches = database.importBatchDao().getAll().map {
+            BackupImportBatch(
+                batchId = it.batchId,
+                platform = it.platform,
+                fileName = it.fileName,
+                importedCount = it.importedCount,
+                expenseCents = it.expenseCents,
+                incomeCents = it.incomeCents,
+                importedAt = it.importedAt,
+                affectsBalance = it.affectsBalance
+            )
+        }
+        val merchantRules = database.merchantRuleDao().getAll().map {
+            BackupMerchantRule(
+                merchantKey = it.merchantKey,
+                type = it.type,
+                categoryId = it.categoryId,
+                accountId = it.accountId,
+                updatedAt = it.updatedAt
+            )
+        }
+        val prefs = preferencesRepository.preferencesFlow.first()
+        val settings = BackupSettings(
+            monthlyBudgetCents = prefs.monthlyBudgetCents.coerceAtLeast(0L),
+            currencySymbol = prefs.currencySymbol.ifBlank { "¥" }
+        )
+
         BackupSerializer.encode(
             BackupPayload(
+                schemaVersion = BackupPayload.CURRENT_SCHEMA_VERSION,
                 exportedAt = System.currentTimeMillis(),
                 accounts = accounts,
                 categories = categories,
-                transactions = transactions
+                transactions = transactions,
+                importBatches = importBatches,
+                merchantRules = merchantRules,
+                settings = settings
             )
         )
     }
@@ -192,16 +258,64 @@ class BackupManager @Inject constructor(
                 )
             }
 
+        val importBatches = payload.importBatches
+            .filter { it.batchId.isNotBlank() }
+            .distinctBy { it.batchId }
+            .map {
+                ImportBatchEntity(
+                    batchId = it.batchId,
+                    platform = it.platform,
+                    fileName = it.fileName,
+                    importedCount = it.importedCount,
+                    expenseCents = it.expenseCents,
+                    incomeCents = it.incomeCents,
+                    importedAt = it.importedAt,
+                    affectsBalance = it.affectsBalance
+                )
+            }
+
+        val merchantRules = payload.merchantRules
+            .filter { rule ->
+                rule.merchantKey.isNotBlank() &&
+                    rule.categoryId in validCategoryIds &&
+                    (rule.accountId == null || rule.accountId in validAccountIds)
+            }
+            .distinctBy { it.merchantKey }
+            .map {
+                MerchantRuleEntity(
+                    merchantKey = it.merchantKey,
+                    type = it.type,
+                    categoryId = it.categoryId,
+                    accountId = it.accountId,
+                    updatedAt = it.updatedAt
+                )
+            }
+
         database.withTransaction {
             database.transactionDao().deleteAll()
             database.importBatchDao().deleteAll()
+            database.merchantRuleDao().deleteAll()
             database.categoryDao().deleteAll()
             database.accountDao().deleteAll()
 
             database.accountDao().insertAll(accounts)
             database.categoryDao().insertAll(categories)
             database.transactionDao().insertAll(transactions)
+            if (importBatches.isNotEmpty()) {
+                database.importBatchDao().insertAll(importBatches)
+            }
+            if (merchantRules.isNotEmpty()) {
+                database.merchantRuleDao().upsertAll(merchantRules)
+            }
         }
+
+        payload.settings?.let { restored ->
+            preferencesRepository.setMonthlyBudgetCents(restored.monthlyBudgetCents.coerceAtLeast(0L))
+            if (restored.currencySymbol.isNotBlank()) {
+                preferencesRepository.setCurrencySymbol(restored.currencySymbol)
+            }
+        }
+
         transactions.size
     }
 }

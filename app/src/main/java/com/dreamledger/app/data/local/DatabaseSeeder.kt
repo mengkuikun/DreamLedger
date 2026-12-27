@@ -13,9 +13,45 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Populates default accounts, curated Lucide-mapped categories, and lightweight sample
- * transactions on first launch off the main thread so users immediately see realistic
- * KernelSU hero cards, Vico charts, and live liquid glass refraction while scrolling.
+ * Computes exact per-account balance deltas (in cents) for a list of transactions.
+ * When `reverse = true`, returns the exact inverse deltas so undoing a batch leaves
+ * user accounts with zero drift down to the single cent.
+ */
+fun computeBatchBalanceDeltas(
+    transactions: List<TransactionEntity>,
+    reverse: Boolean = false
+): Map<Long, Long> {
+    val factor = if (reverse) -1L else 1L
+    val deltas = LinkedHashMap<Long, Long>()
+    for (tx in transactions) {
+        val txType = runCatching { TransactionType.valueOf(tx.type) }
+            .getOrDefault(TransactionType.EXPENSE)
+        when (txType) {
+            TransactionType.EXPENSE -> {
+                deltas[tx.accountId] = (deltas[tx.accountId] ?: 0L) - tx.amountCents * factor
+            }
+            TransactionType.INCOME -> {
+                deltas[tx.accountId] = (deltas[tx.accountId] ?: 0L) + tx.amountCents * factor
+            }
+            TransactionType.TRANSFER -> {
+                deltas[tx.accountId] = (deltas[tx.accountId] ?: 0L) - tx.amountCents * factor
+                val targetId = tx.targetAccountId
+                if (targetId != null) {
+                    deltas[targetId] = (deltas[targetId] ?: 0L) + tx.amountCents * factor
+                }
+            }
+        }
+    }
+    return deltas
+}
+
+/**
+ * Manages clean first-launch initialization (5 zero-balance default accounts + 16 curated
+ * Lucide categories) and an optional, fully reversible demo transaction batch (`DEMO_BATCH_ID`).
+ *
+ * All demo balance changes come strictly from the reversible demo transactions themselves,
+ * so invoking [undoDemoData] restores every real user account balance with 0-cent drift and
+ * leaves all user-created transactions untouched.
  */
 @Singleton
 class DatabaseSeeder @Inject constructor(
@@ -23,52 +59,116 @@ class DatabaseSeeder @Inject constructor(
 ) {
     suspend fun ensureSeeded() {
         val accountDao = database.accountDao()
-        if (accountDao.getAll().isNotEmpty()) return
+        val categoryDao = database.categoryDao()
+        if (accountDao.getAll().isNotEmpty() && categoryDao.getAll().isNotEmpty()) return
 
         database.withTransaction {
-            if (accountDao.getAll().isNotEmpty()) return@withTransaction
+            if (accountDao.getAll().isEmpty()) {
+                accountDao.insertAll(defaultAccounts())
+            }
+            if (categoryDao.getAll().isEmpty()) {
+                categoryDao.insertAll(defaultCategories())
+            }
+        }
+    }
 
-            val accountIds = accountDao.insertAll(defaultAccounts())
-            val categoryIds = database.categoryDao().insertAll(defaultCategories())
+    /**
+     * Inserts the tagged demo transaction batch and applies exact cent deltas to accounts.
+     * Returns the number of inserted demo transactions, or 0 if demo data is already loaded.
+     */
+    suspend fun loadDemoData(): Int {
+        ensureSeeded()
+        return database.withTransaction {
+            val transactionDao = database.transactionDao()
+            if (transactionDao.countByBatchId(DEMO_BATCH_ID) > 0) {
+                return@withTransaction 0
+            }
 
-            val wechatId = accountIds[0]
-            val alipayId = accountIds[1]
-            val bankId = accountIds[2]
-            val cashId = accountIds[3]
-            val creditId = accountIds[4]
+            val accountDao = database.accountDao()
+            val accounts = accountDao.getAll()
+            if (accounts.isEmpty()) return@withTransaction 0
+            val categories = database.categoryDao().getAll()
 
-            // Expense categories: 0..9, Income categories: 10..15
-            val catFood = categoryIds[0]
-            val catTransport = categoryIds[1]
-            val catShopping = categoryIds[2]
-            val catDaily = categoryIds[3]
-            val catFun = categoryIds[4]
-            val catHome = categoryIds[5]
-            val catHealth = categoryIds[6]
-            val catStudy = categoryIds[7]
-            val catCoffee = categoryIds[8]
-            val catSalary = categoryIds[10]
-            val catBonus = categoryIds[11]
-            val catInvest = categoryIds[12]
+            fun resolveAccountId(preferredName: String, preferredType: AccountType, fallbackIdx: Int): Long {
+                return accounts.firstOrNull { it.name == preferredName }?.id
+                    ?: accounts.firstOrNull { it.type == preferredType.name }?.id
+                    ?: accounts[fallbackIdx % accounts.size].id
+            }
 
-            val sampleRecords = listOf(
-                tx(TransactionType.EXPENSE, 3650L, catFood, wechatId, null, "精品手冲与贝果早餐", 0, 9, 15),
-                tx(TransactionType.EXPENSE, 1800L, catTransport, alipayId, null, "地铁通勤往返", 0, 8, 20),
-                tx(TransactionType.EXPENSE, 12800L, catFood, wechatId, null, "朋友聚餐·潮汕牛肉火锅", 1, 19, 30),
-                tx(TransactionType.EXPENSE, 29900L, catShopping, creditId, null, "秋季极简纯棉卫衣", 2, 15, 10),
-                tx(TransactionType.EXPENSE, 4200L, catCoffee, alipayId, null, "下午茶燕麦拿铁", 2, 14, 25),
-                tx(TransactionType.INCOME, 1280000L, catSalary, bankId, null, "本月薪资入账", 3, 10, 0),
-                tx(TransactionType.TRANSFER, 200000L, null, bankId, wechatId, "充入微信零钱备用", 3, 10, 15),
-                tx(TransactionType.EXPENSE, 260000L, catHome, bankId, null, "本月房租与物业", 4, 11, 5),
-                tx(TransactionType.EXPENSE, 6800L, catFun, wechatId, null, "IMAX 电影票", 5, 20, 40),
-                tx(TransactionType.EXPENSE, 8950L, catDaily, alipayId, null, "超市日用品补货", 6, 18, 12),
-                tx(TransactionType.EXPENSE, 15600L, catStudy, creditId, null, "技术书籍与云服务续费", 8, 21, 0),
-                tx(TransactionType.INCOME, 68500L, catInvest, alipayId, null, "稳健理财收益结算", 9, 9, 30),
-                tx(TransactionType.EXPENSE, 11200L, catHealth, wechatId, null, "牙科洁牙护理", 10, 14, 0),
-                tx(TransactionType.INCOME, 150000L, catBonus, bankId, null, "季度项目绩效奖金", 12, 17, 45),
-                tx(TransactionType.EXPENSE, 5400L, catFood, cashId, null, "巷口牛肉面与鲜榨果汁", 13, 12, 30)
+            fun resolveCategoryId(name: String, type: TransactionType): Long? {
+                return categories.firstOrNull { it.type == type.name && it.name == name }?.id
+                    ?: categories.firstOrNull { it.type == type.name }?.id
+            }
+
+            val wechatId = resolveAccountId("微信钱包", AccountType.EWALLET, 0)
+            val alipayId = resolveAccountId("支付宝", AccountType.EWALLET, 1)
+            val bankId = resolveAccountId("招商储蓄卡", AccountType.BANK, 2)
+            val cashId = resolveAccountId("现金", AccountType.CASH, 3)
+            val creditId = resolveAccountId("信用账户", AccountType.CREDIT, 4)
+
+            val catFood = resolveCategoryId("餐饮", TransactionType.EXPENSE)
+            val catTransport = resolveCategoryId("交通", TransactionType.EXPENSE)
+            val catShopping = resolveCategoryId("购物", TransactionType.EXPENSE)
+            val catDaily = resolveCategoryId("日用", TransactionType.EXPENSE)
+            val catFun = resolveCategoryId("娱乐", TransactionType.EXPENSE)
+            val catHome = resolveCategoryId("住房", TransactionType.EXPENSE)
+            val catHealth = resolveCategoryId("医疗", TransactionType.EXPENSE)
+            val catStudy = resolveCategoryId("学习", TransactionType.EXPENSE)
+            val catCoffee = resolveCategoryId("饮品", TransactionType.EXPENSE)
+            val catSalary = resolveCategoryId("工资", TransactionType.INCOME)
+            val catBonus = resolveCategoryId("奖金", TransactionType.INCOME)
+            val catInvest = resolveCategoryId("理财", TransactionType.INCOME)
+
+            val demoRecords = buildDemoTransactions(
+                wechatId = wechatId,
+                alipayId = alipayId,
+                bankId = bankId,
+                cashId = cashId,
+                creditId = creditId,
+                catFood = catFood,
+                catTransport = catTransport,
+                catShopping = catShopping,
+                catDaily = catDaily,
+                catFun = catFun,
+                catHome = catHome,
+                catHealth = catHealth,
+                catStudy = catStudy,
+                catCoffee = catCoffee,
+                catSalary = catSalary,
+                catBonus = catBonus,
+                catInvest = catInvest
             )
-            database.transactionDao().insertAll(sampleRecords)
+
+            transactionDao.insertAll(demoRecords)
+            val deltas = computeBatchBalanceDeltas(demoRecords, reverse = false)
+            deltas.forEach { (accountId, deltaCents) ->
+                if (deltaCents != 0L) {
+                    accountDao.adjustBalance(accountId, deltaCents)
+                }
+            }
+            demoRecords.size
+        }
+    }
+
+    /**
+     * Atomically removes only the tagged demo transactions (`DEMO_BATCH_ID`) and rolls back
+     * their exact balance impact. Never touches any real user bills or balances.
+     */
+    suspend fun undoDemoData(): Int {
+        return database.withTransaction {
+            val transactionDao = database.transactionDao()
+            val demoRows = transactionDao.getByBatchId(DEMO_BATCH_ID)
+            if (demoRows.isEmpty()) return@withTransaction 0
+
+            val accountDao = database.accountDao()
+            val reverseDeltas = computeBatchBalanceDeltas(demoRows, reverse = true)
+            reverseDeltas.forEach { (accountId, deltaCents) ->
+                if (deltaCents != 0L) {
+                    accountDao.adjustBalance(accountId, deltaCents)
+                }
+            }
+            transactionDao.deleteByBatchId(DEMO_BATCH_ID)
+            demoRows.size
         }
     }
 
@@ -81,6 +181,51 @@ class DatabaseSeeder @Inject constructor(
                 database.accountDao().update(acc.copy(balanceCents = 0L))
             }
         }
+    }
+
+    private fun buildDemoTransactions(
+        wechatId: Long,
+        alipayId: Long,
+        bankId: Long,
+        cashId: Long,
+        creditId: Long,
+        catFood: Long?,
+        catTransport: Long?,
+        catShopping: Long?,
+        catDaily: Long?,
+        catFun: Long?,
+        catHome: Long?,
+        catHealth: Long?,
+        catStudy: Long?,
+        catCoffee: Long?,
+        catSalary: Long?,
+        catBonus: Long?,
+        catInvest: Long?
+    ): List<TransactionEntity> {
+        val list = mutableListOf(
+            tx(TransactionType.EXPENSE, 3650L, catFood, wechatId, null, "精品手冲与贝果早餐", 0, 9, 15),
+            tx(TransactionType.EXPENSE, 1800L, catTransport, alipayId, null, "地铁通勤往返", 0, 8, 20),
+            tx(TransactionType.EXPENSE, 12800L, catFood, wechatId, null, "朋友聚餐·潮汕牛肉火锅", 1, 19, 30),
+            tx(TransactionType.EXPENSE, 29900L, catShopping, creditId, null, "秋季极简纯棉卫衣", 2, 15, 10),
+            tx(TransactionType.EXPENSE, 4200L, catCoffee, alipayId, null, "下午茶燕麦拿铁", 2, 14, 25),
+            tx(TransactionType.INCOME, 1280000L, catSalary, bankId, null, "本月薪资入账", 3, 10, 0),
+            tx(TransactionType.EXPENSE, 260000L, catHome, bankId, null, "本月房租与物业", 4, 11, 5),
+            tx(TransactionType.EXPENSE, 6800L, catFun, wechatId, null, "IMAX 电影票", 5, 20, 40),
+            tx(TransactionType.EXPENSE, 8950L, catDaily, alipayId, null, "超市日用品补货", 6, 18, 12),
+            tx(TransactionType.EXPENSE, 15600L, catStudy, creditId, null, "技术书籍与云服务续费", 8, 21, 0),
+            tx(TransactionType.INCOME, 68500L, catInvest, alipayId, null, "稳健理财收益结算", 9, 9, 30),
+            tx(TransactionType.EXPENSE, 11200L, catHealth, wechatId, null, "牙科洁牙护理", 10, 14, 0),
+            tx(TransactionType.INCOME, 150000L, catBonus, bankId, null, "季度项目绩效奖金", 12, 17, 45),
+            tx(TransactionType.EXPENSE, 5400L, catFood, cashId, null, "巷口牛肉面与鲜榨果汁", 13, 12, 30)
+        )
+        // Add transfers only when source and target accounts are distinct so asset balances stay positive
+        if (bankId != wechatId) {
+            list += tx(TransactionType.TRANSFER, 200000L, null, bankId, wechatId, "充入微信零钱备用", 3, 10, 15)
+        }
+        if (bankId != cashId) {
+            list += tx(TransactionType.TRANSFER, 50000L, null, bankId, cashId, "ATM 取现备用零钱", 11, 15, 20)
+        }
+        return list
     }
 
     private fun tx(
@@ -112,16 +257,19 @@ class DatabaseSeeder @Inject constructor(
             targetAccountId = targetAccountId,
             note = note,
             occurredAt = occurredAt,
-            createdAt = occurredAt
+            createdAt = occurredAt,
+            importBatchId = DEMO_BATCH_ID
         )
     }
 
     companion object {
+        const val DEMO_BATCH_ID = "dream_demo_seed_v1"
+
         fun defaultAccounts(): List<AccountEntity> = listOf(
             AccountEntity(
                 name = "微信钱包",
                 type = AccountType.EWALLET.name,
-                balanceCents = 3864_50L,
+                balanceCents = 0L,
                 iconKey = "wallet",
                 accentColorArgb = 0xFF18A058L,
                 sortOrder = 0
@@ -129,7 +277,7 @@ class DatabaseSeeder @Inject constructor(
             AccountEntity(
                 name = "支付宝",
                 type = AccountType.EWALLET.name,
-                balanceCents = 6420_00L,
+                balanceCents = 0L,
                 iconKey = "smartphone",
                 accentColorArgb = 0xFF0D84FFL,
                 sortOrder = 1
@@ -137,7 +285,7 @@ class DatabaseSeeder @Inject constructor(
             AccountEntity(
                 name = "招商储蓄卡",
                 type = AccountType.BANK.name,
-                balanceCents = 42800_00L,
+                balanceCents = 0L,
                 iconKey = "landmark",
                 accentColorArgb = 0xFF5B6CF9L,
                 sortOrder = 2
@@ -145,7 +293,7 @@ class DatabaseSeeder @Inject constructor(
             AccountEntity(
                 name = "现金",
                 type = AccountType.CASH.name,
-                balanceCents = 860_00L,
+                balanceCents = 0L,
                 iconKey = "banknote",
                 accentColorArgb = 0xFFF59E0BL,
                 sortOrder = 3
@@ -153,7 +301,7 @@ class DatabaseSeeder @Inject constructor(
             AccountEntity(
                 name = "信用账户",
                 type = AccountType.CREDIT.name,
-                balanceCents = -1245_00L,
+                balanceCents = 0L,
                 creditLimitCents = 20000_00L,
                 iconKey = "credit_card",
                 accentColorArgb = 0xFFE5484DL,

@@ -37,9 +37,9 @@ object ChangelogRegistry {
     val releases: List<ChangelogRelease> = listOf(
         ChangelogRelease(
             version = "v1.0.0-beta.2",
-            date = "2026-12-25",
+            date = "2026-12-27",
             badge = "当前版本",
-            summary = "原生 Miuix 导航转场与预测性返回、完整 Monet 主题工作室、资产循环弧线翻卡堆、设置二级页与聚光灯引导。",
+            summary = "原生 Miuix 导航转场与预测性返回、完整 Monet 主题工作室、资产循环弧线翻卡堆、27 枚圆润实心设置图标与聚光灯引导。",
             items = listOf(
                 ChangelogItem(
                     ChangelogChangeType.ADDED,
@@ -59,7 +59,15 @@ object ChangelogRegistry {
                 ),
                 ChangelogItem(
                     ChangelogChangeType.ADDED,
-                    "新增「关于夢账 / 更新日志 / 第三方开源库致谢」原生二级页、零依赖 6 步聚光灯使用引导（含自动滚屏防重叠与重看确认），以及 GitHub Actions CI 与 Tag 自动发布挂包工作流。"
+                    "新增「关于夢账 / 更新日志 / 开源致谢」原生二级页与 6 步聚光灯引导（第 5 步卡包临时聚焦、第 6 步精准框选不截断与重看确认）；为设置体系补齐 27 枚零重复 Material Symbols Rounded 实心圆角图标，更新日志升级为默认收起手风琴与整卡弹性下沉反馈。"
+                ),
+                ChangelogItem(
+                    ChangelogChangeType.IMPROVED,
+                    "首次安装改为干净空白账本（仅初始化 5 个零余额常用账户与 16 个分类）；设置页提供可一键「加载演示数据体验」与精确「撤回演示数据」功能，绝不污染真实账单与余额。"
+                ),
+                ChangelogItem(
+                    ChangelogChangeType.IMPROVED,
+                    "本地 JSON 与 WebDAV 备份升级至 Schema v2（完整保留导入批次、商户分类规则、月度预算与货币符号，100% 向下兼容旧版 v1 备份）；新增 Android 13+ 单色桌面主题图标、Apache-2.0 协议与 GitHub Actions 永久签名自动发版支持。"
                 )
             )
         ),
@@ -141,6 +149,13 @@ object ChangelogRegistry {
             license = "ISC",
             description = "lucide-icons/lucide · 统一极简线性矢量图标体系。",
             url = "https://github.com/lucide-icons/lucide"
+        ),
+        OpenSourceLibraryCredit(
+            name = "Material Symbols Rounded",
+            version = "Apache-2.0",
+            license = "Apache-2.0",
+            description = "google/material-design-icons · 设置与系统偏好页圆润实心矢量图标。",
+            url = "https://github.com/google/material-design-icons"
         ),
         OpenSourceLibraryCredit(
             name = "Vico",

@@ -40,14 +40,18 @@
 要求：JDK 21+，Android SDK（`compileSdk 37.2`，`minSdk 26`，`targetSdk 36`）。
 
 ```bash
-# 运行全部 JVM 单元测试与端到端仿真（15 个测试套件共 54 项）
+# 运行全部 JVM 单元测试与端到端仿真（16 个测试套件共 57 项）
 ./gradlew testDebugUnitTest
 
 # 构建 Debug APK
 ./gradlew assembleDebug
 
-# 构建 Release R8 优化 APK（推荐用于真机高刷实测，体积约 2.2 MB）
+# 构建 Release R8 优化 APK（推荐用于真机高刷实测，体积约 2.3 MB）
 ./gradlew assembleRelease
 ```
+
+## 开源协议
+
+本项目基于 **[Apache License 2.0](LICENSE)** 开源协议发布。
 
 > 变更记录请见 [`CHANGELOG.md`](CHANGELOG.md)；AI Agent 协作与防坑规范请见 [`AGENTS.md`](AGENTS.md) 及 [`docs/agent/`](docs/agent/) 按需专题文档。

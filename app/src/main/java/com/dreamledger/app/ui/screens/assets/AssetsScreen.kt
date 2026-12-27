@@ -84,6 +84,7 @@ fun AssetsScreen(
     onQuickTransfer: (Long?) -> Unit,
     onQuickExpenseFromAccount: (Long) -> Unit = {},
     onEditTransaction: (Long) -> Unit = {},
+    forceWalletPreviewForOnboarding: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -215,7 +216,8 @@ fun AssetsScreen(
             }
         }
 
-        if (state.walletViewEnabled) {
+        val showWalletDeck = state.walletViewEnabled || forceWalletPreviewForOnboarding
+        if (showWalletDeck) {
             // Fixed non-scrolling stage so vertical card-deck gestures NEVER fight a LazyColumn!
             Column(
                 modifier = Modifier
@@ -291,10 +293,13 @@ fun AssetsScreen(
                         editingAccount = null
                         showAccountDialog = true
                     },
+                    deckStageModifier = Modifier.onboardingTarget(
+                        OnboardingTarget.ASSETS_WALLET_DECK,
+                        onboardingRegistry
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .onboardingTarget(OnboardingTarget.ASSETS_WALLET_DECK, onboardingRegistry)
                 )
             }
         } else {
@@ -302,8 +307,7 @@ fun AssetsScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .dreamScrollEndHaptic()
-                    .onboardingTarget(OnboardingTarget.ASSETS_WALLET_DECK, onboardingRegistry),
+                    .dreamScrollEndHaptic(),
                 contentPadding = PaddingValues(
                     start = 16.dp,
                     end = 16.dp,
@@ -324,6 +328,10 @@ fun AssetsScreen(
                         iconRes = LucideR.drawable.lucide_ic_wallet,
                         toneAccent = dreamColors.income,
                         onClick = viewModel::toggleWalletView,
+                        modifier = Modifier.onboardingTarget(
+                            OnboardingTarget.ASSETS_WALLET_DECK,
+                            onboardingRegistry
+                        ),
                         trailingAction = {
                             Box(
                                 modifier = Modifier

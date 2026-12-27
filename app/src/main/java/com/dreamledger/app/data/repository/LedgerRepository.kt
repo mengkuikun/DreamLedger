@@ -455,6 +455,13 @@ class LedgerRepository @Inject constructor(
         categoryDao.deleteCustomById(categoryId)
     }
 
+    fun observeHasDemoData(): Flow<Boolean> =
+        transactionDao.observeCountByBatchId(DatabaseSeeder.DEMO_BATCH_ID).map { it > 0 }
+
+    suspend fun loadDemoData(): Int = seeder.loadDemoData()
+
+    suspend fun undoDemoData(): Int = seeder.undoDemoData()
+
     suspend fun clearAllTransactionsAndResetBalances() {
         seeder.clearAllTransactionsAndResetBalances()
     }
