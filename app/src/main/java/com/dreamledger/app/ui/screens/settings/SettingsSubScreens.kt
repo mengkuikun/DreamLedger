@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.R as LucideR
 import com.dreamledger.app.BuildConfig
+import com.dreamledger.app.domain.model.AutoUpdateCheckMode
 import com.dreamledger.app.domain.model.UserPreferences
 import com.dreamledger.app.ui.components.glass.describeDeviceGlassCapability
 import com.dreamledger.app.ui.components.kernelsu.DreamSectionCard
@@ -77,10 +78,10 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
-import java.io.File
 
 enum class SettingsSubPage {
     THEME,
@@ -148,16 +149,10 @@ fun AboutSubScreen(
     hasUpdateBadge: Boolean,
     statusBanner: String?,
     onConsumeBanner: () -> Unit,
-    onSetAutoCheckUpdates: (Boolean) -> Unit,
+    onSetAutoUpdateCheckMode: (AutoUpdateCheckMode) -> Unit,
     onSetReceivePreReleases: (Boolean) -> Unit,
     onCheckUpdatesManually: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
-    onDismissUpdateDialog: () -> Unit,
-    onIgnoreUpdateVersion: () -> Unit,
-    onStartApkDownloadAndVerify: ((File) -> Unit) -> Unit,
-    onCancelApkDownload: () -> Unit,
-    onSetNeedsInstallPermissionHint: (Boolean) -> Unit,
-    onSetDownloadErrorMessage: (String?) -> Unit,
     onBack: () -> Unit,
     onOpenChangelog: () -> Unit,
     onOpenOpenSource: () -> Unit,
@@ -347,12 +342,16 @@ fun AboutSubScreen(
                             thickness = 0.6.dp,
                             color = MiuixTheme.colorScheme.dividerLine
                         )
-                        SwitchPreference(
-                            title = "启动时自动检查更新",
-                            summary = "开启后冷启动静默检查（24 小时冷却、仅轻角标提示）；关闭后完全零联网，仅手动检查",
+                        val autoUpdateModes = remember { AutoUpdateCheckMode.entries }
+                        OverlayDropdownPreference(
+                            title = "启动自动检查更新",
+                            summary = preferences.autoUpdateCheckMode.summary,
                             startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_schedule) },
-                            checked = preferences.autoCheckUpdatesEnabled,
-                            onCheckedChange = onSetAutoCheckUpdates
+                            items = autoUpdateModes.map { it.title },
+                            selectedIndex = autoUpdateModes.indexOf(preferences.autoUpdateCheckMode).coerceAtLeast(0),
+                            onSelectedIndexChange = { idx ->
+                                onSetAutoUpdateCheckMode(autoUpdateModes[idx])
+                            }
                         )
                         HorizontalDivider(
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -445,18 +444,6 @@ fun AboutSubScreen(
             }
         }
     }
-
-    AppUpdateDialog(
-        state = updateState,
-        onDismiss = onDismissUpdateDialog,
-        onRetryCheck = onCheckUpdatesManually,
-        onIgnoreVersion = onIgnoreUpdateVersion,
-        onStartDownloadAndVerify = onStartApkDownloadAndVerify,
-        onCancelDownload = onCancelApkDownload,
-        onNeedsInstallPermission = onSetNeedsInstallPermissionHint,
-        onInstallError = { msg -> onSetDownloadErrorMessage(msg) },
-        onCopyMessage = onCopyMessage
-    )
 
     OverlayDialog(
         show = showReplayConfirm,

@@ -45,6 +45,7 @@ import com.dreamledger.app.ui.screens.editor.RecordEditorViewModel
 import com.dreamledger.app.ui.screens.ledger.LedgerScreen
 import com.dreamledger.app.ui.screens.ledger.LedgerViewModel
 import com.dreamledger.app.ui.screens.settings.AboutSubScreen
+import com.dreamledger.app.ui.screens.settings.AppUpdateDialog
 import com.dreamledger.app.ui.screens.settings.ChangelogSubScreen
 import com.dreamledger.app.ui.screens.settings.OpenSourceSubScreen
 import com.dreamledger.app.ui.screens.settings.SettingsScreen
@@ -145,6 +146,7 @@ fun DreamAppShell(
     val assetsViewModel: AssetsViewModel = hiltViewModel()
     val settingsViewModel: SettingsViewModel = hiltViewModel()
     val editorViewModel: RecordEditorViewModel = hiltViewModel()
+    val settingsUiState by settingsViewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         settingsViewModel.maybeAutoCheckUpdates()
@@ -339,6 +341,7 @@ fun DreamAppShell(
                                     DreamLogger.i("Nav", "Open Natural-Language spoken bill sheet")
                                     showNaturalSheet = true
                                 },
+                                hasSettingsUpdateBadge = settingsUiState.hasUpdateBadge,
                                 modifier = Modifier.align(Alignment.BottomCenter)
                             )
                         }
@@ -359,24 +362,17 @@ fun DreamAppShell(
                     }
 
                     entry<DreamRoute.About>(swipeDismiss = swipeDismissDirection) {
-                        val aboutSettingsState by settingsViewModel.uiState.collectAsStateWithLifecycle()
                         AboutSubScreen(
                             maxRefreshRateHz = maxRefreshRateHz,
-                            preferences = aboutSettingsState.preferences,
-                            updateState = aboutSettingsState.appUpdate,
-                            hasUpdateBadge = aboutSettingsState.hasUpdateBadge,
-                            statusBanner = aboutSettingsState.statusBanner,
+                            preferences = settingsUiState.preferences,
+                            updateState = settingsUiState.appUpdate,
+                            hasUpdateBadge = settingsUiState.hasUpdateBadge,
+                            statusBanner = settingsUiState.statusBanner,
                             onConsumeBanner = settingsViewModel::consumeBanner,
-                            onSetAutoCheckUpdates = settingsViewModel::setAutoCheckUpdatesEnabled,
+                            onSetAutoUpdateCheckMode = settingsViewModel::setAutoUpdateCheckMode,
                             onSetReceivePreReleases = settingsViewModel::setReceivePreReleaseUpdates,
                             onCheckUpdatesManually = settingsViewModel::checkForUpdatesManually,
                             onOpenUpdateDialog = settingsViewModel::openUpdateDialog,
-                            onDismissUpdateDialog = settingsViewModel::dismissUpdateDialog,
-                            onIgnoreUpdateVersion = settingsViewModel::ignoreAvailableUpdate,
-                            onStartApkDownloadAndVerify = settingsViewModel::startApkDownloadAndVerify,
-                            onCancelApkDownload = settingsViewModel::cancelApkDownload,
-                            onSetNeedsInstallPermissionHint = settingsViewModel::setNeedsInstallPermissionHint,
-                            onSetDownloadErrorMessage = settingsViewModel::setDownloadErrorMessage,
                             onBack = popRoute,
                             onOpenChangelog = { pushRoute(DreamRoute.Changelog) },
                             onOpenOpenSource = { pushRoute(DreamRoute.OpenSource) },
@@ -458,6 +454,19 @@ fun DreamAppShell(
                     editorViewModel.startEditingNaturalBatchItem(parsed)
                     showEditor = true
                 }
+            )
+
+            // Global in-app update dialog (triggered from startup popup mode, Settings banner, or About screen)
+            AppUpdateDialog(
+                state = settingsUiState.appUpdate,
+                onDismiss = settingsViewModel::dismissUpdateDialog,
+                onRetryCheck = settingsViewModel::checkForUpdatesManually,
+                onIgnoreVersion = settingsViewModel::ignoreAvailableUpdate,
+                onStartDownloadAndVerify = settingsViewModel::startApkDownloadAndVerify,
+                onCancelDownload = settingsViewModel::cancelApkDownload,
+                onNeedsInstallPermission = settingsViewModel::setNeedsInstallPermissionHint,
+                onInstallError = { msg -> settingsViewModel.setDownloadErrorMessage(msg) },
+                onCopyMessage = settingsViewModel::showStatusMessage
             )
         }
     }

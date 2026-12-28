@@ -165,7 +165,42 @@ jobs:
           SUM_PATH="release_assets/SHA256SUMS.txt"
           SHA_VALUE="$(awk '{print $1}' "${SUM_PATH}")"
           SIZE_HUMAN="$(du -h "${APK_PATH}" | awk '{print $1}')"
-          RELEASE_NOTES="$(cat <<EOF
+          CHANGELOG_SECTION="$(python3 - "${TAG_NAME}" <<'PY'
+          import re, sys
+          tag = sys.argv[1]
+          try:
+              text = open("CHANGELOG.md", encoding="utf-8").read()
+          except OSError:
+              sys.exit(0)
+          pattern = re.compile(
+              r"^##\s+\[" + re.escape(tag) + r"\][^\n]*\n(.*?)(?=^##\s+\[|\Z)",
+              re.MULTILINE | re.DOTALL,
+          )
+          m = pattern.search(text)
+          if m:
+              body = m.group(1).strip()
+              body = re.sub(r"\n---\s*$", "", body).strip()
+              print(body)
+          PY
+          )"
+
+          if [[ -n "${CHANGELOG_SECTION}" ]]; then
+            RELEASE_NOTES="$(cat <<EOF
+          ${CHANGELOG_SECTION}
+
+          ---
+
+          | 构建校验项 | 详情 |
+          | :--- | :--- |
+          | **安装包** | \`DreamLedger-${TAG_NAME}-release.apk\` |
+          | **文件大小** | \`${SIZE_HUMAN}\` |
+          | **签名类型** | ${SIGNING_LABEL} |
+          | **签名证书 SHA-256** | \`${SIGNING_CERT_SHA256}\` |
+          | **APK SHA-256** | \`${SHA_VALUE}\` |
+          EOF
+          )"
+          else
+            RELEASE_NOTES="$(cat <<EOF
           由 GitHub Actions 自动完成全部 JVM 单元测试、Android Lint 静态检查、Release R8 混淆构建及 \`apksigner\` 正式证书强验签。
 
           | 项目 | 详情 |
@@ -178,6 +213,7 @@ jobs:
           | **详细变更** | 请查看仓库根目录 \`CHANGELOG.md\` 或 App 内「设置 → 关于夢账 → 更新日志」 |
           EOF
           )"
+          fi
 
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
             gh release upload "${TAG_NAME}" "${APK_PATH}" "${SUM_PATH}" --clobber

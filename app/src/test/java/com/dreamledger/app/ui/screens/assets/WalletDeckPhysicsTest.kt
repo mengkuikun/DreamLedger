@@ -61,4 +61,52 @@ class WalletDeckPhysicsTest {
         assertEquals(3, visibleRearLayers(4))
         assertEquals(3, visibleRearLayers(15))
     }
+
+    @Test
+    fun zHandoffOccursStrictlyAtZeroOpacityToPreventOverlapFlicker() {
+        for (totalCards in listOf(2, 3, 4, 5, 10)) {
+            val atHandoff = computeCircularDeckCardPose(circularDepth = 0, totalCards = totalCards, phase = 0.50f)
+            val justAfterHandoff = computeCircularDeckCardPose(circularDepth = 0, totalCards = totalCards, phase = 0.54f)
+            assertEquals("Card must be invisible at Z-handoff (total=$totalCards)", 0f, atHandoff.alpha, 0.001f)
+            assertEquals("Card must stay invisible right after Z-handoff (total=$totalCards)", 0f, justAfterHandoff.alpha, 0.001f)
+        }
+    }
+
+    @Test
+    fun continuousDeckPositionIsPixelContinuousAcrossIntegerBoundaryForTwoAndFiveCards() {
+        for (totalCards in listOf(2, 5)) {
+            val (baseBefore, phaseBefore) = decomposeDeckPosition(0.9999f, totalCards)
+            val (baseAfter, phaseAfter) = decomposeDeckPosition(1.0000f, totalCards)
+            for (rawIndex in 0 until totalCards) {
+                val poseBefore = computeCircularDeckCardPose(
+                    circularDepth = wrapCardIndex(rawIndex - baseBefore, totalCards),
+                    totalCards = totalCards,
+                    phase = phaseBefore
+                )
+                val poseAfter = computeCircularDeckCardPose(
+                    circularDepth = wrapCardIndex(rawIndex - baseAfter, totalCards),
+                    totalCards = totalCards,
+                    phase = phaseAfter
+                )
+                assertEquals("Alpha mismatch for card $rawIndex (total=$totalCards)", poseBefore.alpha, poseAfter.alpha, 0.01f)
+                if (poseBefore.alpha > 0.001f || poseAfter.alpha > 0.001f) {
+                    assertEquals("Y mismatch for card $rawIndex (total=$totalCards)", poseBefore.offsetYDp, poseAfter.offsetYDp, 0.1f)
+                    assertEquals("Scale mismatch for card $rawIndex (total=$totalCards)", poseBefore.scale, poseAfter.scale, 0.005f)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun largeDragRubberBandStaysWithinSingleCardAndCommitsReliably() {
+        assertEquals(0.50f, dampDeckDragDelta(0.50f), 0.0001f)
+        val hugeDrag = dampDeckDragDelta(3.5f)
+        assertTrue("Large upward drag must stay < 1.0 to avoid double-wrap", hugeDrag in 0.95f..0.9995f)
+        val hugeDownDrag = dampDeckDragDelta(-3.5f)
+        assertTrue("Large downward drag must stay > -1.0 to avoid double-wrap", hugeDownDrag in -0.9995f..-0.95f)
+
+        // Small opposite thumb-lift jitter after dragging past halfway must still commit
+        assertEquals(1, shouldCommitDeckFlip(phase = 0.85f, velocityCardsPerSec = -1.5f))
+        assertEquals(-1, shouldCommitDeckFlip(phase = -0.85f, velocityCardsPerSec = 1.5f))
+    }
 }

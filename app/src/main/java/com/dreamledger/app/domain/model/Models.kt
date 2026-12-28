@@ -174,6 +174,21 @@ data class MonthlyBudgetProgress(
     val alertLevel: BudgetAlertLevel
 )
 
+enum class AutoUpdateCheckMode(val title: String, val summary: String) {
+    BADGE_ONLY(
+        "仅角标轻提示",
+        "冷启动静默检查，发现新版仅在底栏设置亮圆点并在设置页顶轻提示，不打断记账"
+    ),
+    POPUP_DIALOG(
+        "启动弹窗提醒",
+        "冷启动发现未忽略的新版本时，直接在首页弹出更新提示框"
+    ),
+    OFF(
+        "关闭（零联网）",
+        "启动时不发起任何网络请求，仅在你手动点击检查更新时联网"
+    )
+}
+
 @Immutable
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -193,7 +208,10 @@ data class UserPreferences(
     val privacyMaskEnabled: Boolean = false,
     val assetsWalletViewEnabled: Boolean = true,
     val subPageTransitionStyle: SubPageTransitionStyle = SubPageTransitionStyle.KERNELSU_REVEAL,
-    val autoCheckUpdatesEnabled: Boolean = true,
+    val autoUpdateCheckMode: AutoUpdateCheckMode = AutoUpdateCheckMode.OFF,
     val receivePreReleaseUpdates: Boolean = false,
     val ignoredUpdateVersion: String = ""
-)
+) {
+    val autoCheckUpdatesEnabled: Boolean
+        get() = autoUpdateCheckMode != AutoUpdateCheckMode.OFF
+}

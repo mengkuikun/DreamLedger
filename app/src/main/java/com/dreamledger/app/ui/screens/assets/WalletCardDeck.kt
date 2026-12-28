@@ -26,7 +26,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -157,13 +158,29 @@ fun WalletCardDeck(
         return
     }
 
-    var frontIndex by remember(accounts.size) {
-        mutableIntStateOf(
-            accounts.indexOfFirst { it.id == activeAccountId }.takeIf { it >= 0 } ?: 0
+    // Single continuous position Animatable eliminates stale MutableIntState closures in pointerInput
+    // and guarantees pixel-continuous transitions with zero snapTo(0f) 1-frame flashes.
+    val deckPosition = remember {
+        Animatable(
+            (accounts.indexOfFirst { it.id == activeAccountId }.takeIf { it >= 0 } ?: 0).toFloat()
         )
     }
+    var activeTargetPosition by remember { mutableStateOf<Int?>(null) }
 
-    val safeFrontIndex = wrapCardIndex(frontIndex, accounts.size)
+    val accountIds = remember(accounts) { accounts.map { it.id } }
+    val currentAccounts by rememberUpdatedState(accounts)
+    val currentActiveAccountId by rememberUpdatedState(activeAccountId)
+
+    LaunchedEffect(accountIds) {
+        activeTargetPosition = null
+        val preferredIndex = currentAccounts.indexOfFirst { it.id == currentActiveAccountId }
+            .takeIf { it >= 0 } ?: 0
+        deckPosition.snapTo(preferredIndex.toFloat())
+    }
+
+    val currentPos = deckPosition.value
+    val (baseIndex, phase) = decomposeDeckPosition(currentPos, accounts.size)
+    val safeFrontIndex = wrapCardIndex(currentPos.roundToInt(), accounts.size)
     val frontAccount = accounts[safeFrontIndex]
 
     // Keep AssetsViewModel observing the currently visible front card's recent transactions
@@ -173,30 +190,38 @@ fun WalletCardDeck(
         }
     }
 
-    val flipPhase = remember { Animatable(0f) }
-    val currentAccounts by rememberUpdatedState(accounts)
-    val currentFrontIndex by rememberUpdatedState(safeFrontIndex)
-
     val cardHeightDp = 186f
     val layerStepDp = 22f
     val rearLayers = visibleRearLayers(accounts.size)
     val deckBoxHeightDp = cardHeightDp + rearLayers * layerStepDp + 8f
     val dragPixelsPerFlip = with(density) { 148.dp.toPx() }
 
-    fun animateFlipBy(stepDirection: Int) {
-        if (currentAccounts.size <= 1) return
+    fun animateToPosition(targetInt: Int) {
+        activeTargetPosition = targetInt
         scope.launch {
-            flipPhase.animateTo(
-                targetValue = stepDirection.toFloat(),
-                animationSpec = spring(
-                    dampingRatio = 0.84f,
-                    stiffness = Spring.StiffnessMediumLow
+            try {
+                deckPosition.animateTo(
+                    targetValue = targetInt.toFloat(),
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
                 )
-            )
-            frontIndex = wrapCardIndex(currentFrontIndex + stepDirection, currentAccounts.size)
-            flipPhase.snapTo(0f)
+            } finally {
+                if (activeTargetPosition == targetInt) {
+                    activeTargetPosition = null
+                }
+            }
         }
     }
+
+    fun animateFlipBy(stepDirection: Int) {
+        if (currentAccounts.size <= 1) return
+        val baseTarget = activeTargetPosition ?: deckPosition.value.roundToInt()
+        animateToPosition(baseTarget + stepDirection)
+    }
+
+    val currentAnimateToPosition by rememberUpdatedState(::animateToPosition)
 
     Column(
         modifier = modifier.fillMaxSize(),
@@ -210,100 +235,105 @@ fun WalletCardDeck(
                 .then(deckStageModifier)
                 .pointerInput(dragPixelsPerFlip) {
                     val velocityTracker = VelocityTracker()
+                    var dragAnchor = 0f
+                    var accumulatedDragPx = 0f
+                    var currentDelta = 0f
                     var apexTickEmitted = false
                     detectVerticalDragGestures(
                         onDragStart = {
                             if (currentAccounts.size <= 1) return@detectVerticalDragGestures
                             velocityTracker.resetTracking()
                             apexTickEmitted = false
-                            scope.launch { flipPhase.stop() }
+                            activeTargetPosition = null
+                            val currentVal = deckPosition.value
+                            dragAnchor = currentVal.roundToInt().toFloat()
+                            currentDelta = (currentVal - dragAnchor).coerceIn(-0.99f, 0.99f)
+                            accumulatedDragPx = -currentDelta * dragPixelsPerFlip
+                            scope.launch { deckPosition.stop() }
                         },
                         onVerticalDrag = { change, dragAmount ->
                             if (currentAccounts.size <= 1) return@detectVerticalDragGestures
                             change.consume()
                             velocityTracker.addPosition(change.uptimeMillis, change.position)
-                            val nextPhase = (flipPhase.value - dragAmount / dragPixelsPerFlip).coerceIn(-1f, 1f)
-                            if (!apexTickEmitted && abs(nextPhase) >= 0.5f) {
+                            accumulatedDragPx += dragAmount
+                            val rawDelta = -accumulatedDragPx / dragPixelsPerFlip
+                            currentDelta = dampDeckDragDelta(rawDelta)
+                            if (!apexTickEmitted && abs(currentDelta) >= 0.50f) {
                                 apexTickEmitted = true
                                 currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
-                            scope.launch { flipPhase.snapTo(nextPhase) }
+                            val nextPos = dragAnchor + currentDelta
+                            scope.launch { deckPosition.snapTo(nextPos) }
                         },
                         onDragEnd = {
                             if (currentAccounts.size <= 1) return@detectVerticalDragGestures
                             val velPx = velocityTracker.calculateVelocity().y
                             val velCards = -velPx / dragPixelsPerFlip
-                            val commitDir = shouldCommitDeckFlip(flipPhase.value, velCards)
-                            if (commitDir != 0) {
-                                if (!apexTickEmitted) {
-                                    currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                                animateFlipBy(commitDir)
-                            } else {
-                                scope.launch {
-                                    flipPhase.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = spring(
-                                            dampingRatio = 0.78f,
-                                            stiffness = Spring.StiffnessMedium
-                                        )
-                                    )
-                                }
+                            val commitDir = shouldCommitDeckFlip(currentDelta, velCards)
+                            if (commitDir != 0 && !apexTickEmitted) {
+                                currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
+                            currentAnimateToPosition(dragAnchor.roundToInt() + commitDir)
                         },
                         onDragCancel = {
-                            scope.launch {
-                                flipPhase.animateTo(
-                                    targetValue = 0f,
-                                    animationSpec = spring(
-                                        dampingRatio = 0.80f,
-                                        stiffness = Spring.StiffnessMedium
-                                    )
-                                )
-                            }
+                            if (currentAccounts.size <= 1) return@detectVerticalDragGestures
+                            currentAnimateToPosition(dragAnchor.roundToInt())
                         }
                     )
                 }
         ) {
-            val phase = flipPhase.value
             accounts.forEachIndexed { rawIndex, account ->
-                val circularDepth = wrapCardIndex(rawIndex - safeFrontIndex, accounts.size)
-                val pose = computeCircularDeckCardPose(
-                    circularDepth = circularDepth,
-                    totalCards = accounts.size,
-                    phase = phase,
-                    layerStepDp = layerStepDp
-                )
-
-                if (pose.alpha > 0.02f) {
-                    PhysicalWalletCard(
-                        account = account,
-                        totalPositiveAssetsCents = totalPositiveAssetsCents,
-                        currencySymbol = currencySymbol,
-                        privacyMaskEnabled = privacyMaskEnabled,
-                        dimAlpha = pose.dimAlpha,
-                        onClick = {
-                            currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (circularDepth == 0) {
-                                onEditAccount(account)
-                            } else {
-                                // Tapping any peeking rear card smoothly flips directly to it
-                                frontIndex = rawIndex
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(cardHeightDp.dp)
-                            .zIndex(pose.zIndex)
-                            .graphicsLayer {
-                                translationY = with(density) { pose.offsetYDp.dp.toPx() }
-                                scaleX = pose.scale
-                                scaleY = pose.scale
-                                rotationX = pose.rotationXDeg
-                                cameraDistance = 14f * density.density
-                                alpha = pose.alpha
-                            }
+                val circularDepth = wrapCardIndex(rawIndex - baseIndex, accounts.size)
+                val keepComposed = circularDepth <= rearLayers + 1 || circularDepth == accounts.size - 1
+                if (keepComposed) {
+                    val pose = computeCircularDeckCardPose(
+                        circularDepth = circularDepth,
+                        totalCards = accounts.size,
+                        phase = phase,
+                        layerStepDp = layerStepDp
                     )
+                    key(account.id) {
+                        PhysicalWalletCard(
+                            account = account,
+                            totalPositiveAssetsCents = totalPositiveAssetsCents,
+                            currencySymbol = currencySymbol,
+                            privacyMaskEnabled = privacyMaskEnabled,
+                            dimAlpha = pose.dimAlpha,
+                            clickEnabled = pose.alpha > 0.25f,
+                            onClick = {
+                                currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (rawIndex == safeFrontIndex) {
+                                    onEditAccount(account)
+                                } else {
+                                    // Tapping any peeking rear card smoothly flips directly to it
+                                    val forwardSteps = wrapCardIndex(rawIndex - safeFrontIndex, accounts.size)
+                                    val shortestStep = if (forwardSteps <= accounts.size / 2) {
+                                        forwardSteps
+                                    } else {
+                                        forwardSteps - accounts.size
+                                    }
+                                    if (abs(shortestStep) == 1) {
+                                        animateFlipBy(shortestStep)
+                                    } else {
+                                        activeTargetPosition = null
+                                        scope.launch { deckPosition.snapTo(rawIndex.toFloat()) }
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(cardHeightDp.dp)
+                                .zIndex(pose.zIndex)
+                                .graphicsLayer {
+                                    translationY = with(density) { pose.offsetYDp.dp.toPx() }
+                                    scaleX = pose.scale
+                                    scaleY = pose.scale
+                                    rotationX = pose.rotationXDeg
+                                    cameraDistance = 14f * density.density
+                                    alpha = pose.alpha
+                                }
+                        )
+                    }
                 }
             }
         }
@@ -380,6 +410,7 @@ fun PhysicalWalletCard(
     currencySymbol: String,
     privacyMaskEnabled: Boolean,
     dimAlpha: Float = 0f,
+    clickEnabled: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -441,7 +472,7 @@ fun PhysicalWalletCard(
                     )
                 )
             }
-            .clickable(onClick = onClick)
+            .clickable(enabled = clickEnabled, onClick = onClick)
     ) {
         Icon(
             painter = painterResource(CategoryIconRegistry.resolve(account.iconKey)),

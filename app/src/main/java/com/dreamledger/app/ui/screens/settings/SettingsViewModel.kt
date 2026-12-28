@@ -3,6 +3,7 @@ package com.dreamledger.app.ui.screens.settings
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.dreamledger.app.BuildConfig
 import com.dreamledger.app.core.logging.DreamLogEntry
 import com.dreamledger.app.core.logging.DreamLogger
 import com.dreamledger.app.data.backup.BackupManager
@@ -23,6 +24,7 @@ import com.dreamledger.app.data.update.AppUpdateRepository
 import com.dreamledger.app.data.update.UpdateCheckResult
 import com.dreamledger.app.data.update.UpdateErrorKind
 import com.dreamledger.app.domain.model.AccountModel
+import com.dreamledger.app.domain.model.AutoUpdateCheckMode
 import com.dreamledger.app.domain.model.CategoryModel
 import com.dreamledger.app.domain.model.DreamColorSpec
 import com.dreamledger.app.domain.model.DreamPaletteStyle
@@ -141,6 +143,9 @@ class SettingsViewModel @Inject constructor(
 
     init {
         refreshSafetySnapshotMeta()
+        viewModelScope.launch {
+            appUpdateRepository.cleanupStaleCachedApks(BuildConfig.VERSION_NAME)
+        }
     }
 
     private val combinedWebDavFlow = combine(
@@ -880,10 +885,10 @@ class SettingsViewModel @Inject constructor(
 
     // ---- In-App Update Check & Verified APK Installation ----
 
-    fun setAutoCheckUpdatesEnabled(enabled: Boolean) {
+    fun setAutoUpdateCheckMode(mode: AutoUpdateCheckMode) {
         viewModelScope.launch {
-            preferencesRepository.setAutoCheckUpdatesEnabled(enabled)
-            DreamLogger.i("Update", "AutoCheckUpdates -> $enabled")
+            preferencesRepository.setAutoUpdateCheckMode(mode)
+            DreamLogger.i("Update", "AutoUpdateCheckMode -> ${mode.name}")
         }
     }
 
@@ -907,18 +912,20 @@ class SettingsViewModel @Inject constructor(
     }
 
     /**
-     * Silent background check invoked once per cold start after the initial frame settles.
-     * Respects the user's [UserPreferences.autoCheckUpdatesEnabled] switch (zero network when OFF),
-     * a 24-hour cooldown window, and GitHub ETag conditional requests (304 consumes 0 quota).
-     * Never opens a blocking dialog during bookkeeping — only lights up subtle badges if a non-ignored update exists.
+     * Background check invoked once per cold start after the initial frame settles.
+     * Respects [UserPreferences.autoUpdateCheckMode]:
+     * - [AutoUpdateCheckMode.OFF]: zero network requests
+     * - [AutoUpdateCheckMode.BADGE_ONLY]: lights up Settings dock dot + Settings top card silently
+     * - [AutoUpdateCheckMode.POPUP_DIALOG]: also opens the update dialog when a non-ignored update exists
      */
     fun maybeAutoCheckUpdates() {
         if (autoCheckAttemptedThisSession) return
         autoCheckAttemptedThisSession = true
         viewModelScope.launch {
-            delay(1_800L)
+            delay(1_500L)
             val prefs = preferencesRepository.preferencesFlow.first()
-            if (!prefs.autoCheckUpdatesEnabled) return@launch
+            val mode = prefs.autoUpdateCheckMode
+            if (mode == AutoUpdateCheckMode.OFF) return@launch
 
             val cacheMeta = preferencesRepository.getUpdateCheckCacheMeta()
             val now = System.currentTimeMillis()
@@ -930,17 +937,21 @@ class SettingsViewModel @Inject constructor(
                 val result = appUpdateRepository.checkForUpdates(
                     includePreReleases = prefs.receivePreReleaseUpdates,
                     cachedEtag = cacheMeta.etag,
-                    useConditionalEtag = true
+                    useConditionalEtag = !cacheMeta.etag.isNullOrBlank()
                 )
             ) {
                 is UpdateCheckResult.UpdateAvailable -> {
-                    preferencesRepository.saveUpdateCheckCacheMeta(now, result.etag)
+                    // Clear ETag while an update is pending so future cold starts still retrieve release details
+                    preferencesRepository.saveUpdateCheckCacheMeta(now, null)
+                    val isIgnored = prefs.ignoredUpdateVersion.equals(result.release.versionName, ignoreCase = true)
+                    val shouldPopup = (mode == AutoUpdateCheckMode.POPUP_DIALOG) && !isIgnored
                     appUpdateFlow.update {
                         it.copy(
                             availableRelease = result.release,
                             statusMessage = "发现新版本 v${result.release.versionName}",
                             isError = false,
-                            errorKind = null
+                            errorKind = null,
+                            showDialog = if (shouldPopup) true else it.showDialog
                         )
                     }
                 }
@@ -995,7 +1006,7 @@ class SettingsViewModel @Inject constructor(
                 )
             ) {
                 is UpdateCheckResult.UpdateAvailable -> {
-                    preferencesRepository.saveUpdateCheckCacheMeta(now, result.etag)
+                    preferencesRepository.saveUpdateCheckCacheMeta(now, null)
                     val sameRelease = appUpdateFlow.value.availableRelease?.tagName == result.release.tagName
                     appUpdateFlow.update {
                         it.copy(
@@ -1064,9 +1075,14 @@ class SettingsViewModel @Inject constructor(
         val release = appUpdateFlow.value.availableRelease ?: return
         viewModelScope.launch {
             preferencesRepository.setIgnoredUpdateVersion(release.versionName)
+            appUpdateRepository.clearAllCachedApks()
             appUpdateFlow.update {
                 it.copy(
                     showDialog = false,
+                    downloadedApkPath = null,
+                    downloadedSha256 = null,
+                    downloadedSha256Verified = false,
+                    needsInstallPermissionHint = false,
                     statusMessage = "已忽略 v${release.versionName}（下次可手动检查重新获取）"
                 )
             }
@@ -1202,6 +1218,6 @@ class SettingsViewModel @Inject constructor(
     }
 
     private companion object {
-        const val AUTO_CHECK_COOLDOWN_MS = 24L * 60L * 60L * 1000L
+        const val AUTO_CHECK_COOLDOWN_MS = 10L * 60L * 1000L
     }
 }

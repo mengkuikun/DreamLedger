@@ -305,6 +305,40 @@ private fun UpdateReleaseContent(
         }
     }
 
+    // Unknown sources permission guidance (Android 8+) — pinned above release notes so CTA button is never hidden below scroll fold
+    if (state.needsInstallPermissionHint && state.downloadedSha256Verified) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedRectangle(14.dp))
+                .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.10f))
+                .border(0.8.dp, MiuixTheme.colorScheme.primary.copy(alpha = 0.25f), RoundedRectangle(14.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "需要「安装未知应用」权限",
+                color = MiuixTheme.colorScheme.primary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "安装包已下载并通过 SHA-256 校验。请在系统设置中允许夢账安装应用，返回后点击「立即安装」即可直接完成升级，无需重复下载。",
+                color = MiuixTheme.colorScheme.onSurface,
+                fontSize = 12.sp,
+                lineHeight = 18.sp
+            )
+            TextButton(
+                text = "前往系统设置授权",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = onOpenUnknownSources,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 42.dp)
+            )
+        }
+    }
+
     // Release notes box
     Column(
         modifier = Modifier
@@ -315,13 +349,13 @@ private fun UpdateReleaseContent(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Text(
-            text = "版本说明",
+            text = "更新内容",
             color = MiuixTheme.colorScheme.onSurface,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold
         )
         Text(
-            text = release.releaseNotes.ifBlank { "本次更新包含体验优化与稳定性修复，详见 GitHub 发布页。" },
+            text = release.releaseNotes.ifBlank { "本次更新包含体验优化与稳定性修复，点击下方「在浏览器中查看发布页」可浏览完整说明。" },
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             fontSize = 12.sp,
             lineHeight = 18.sp
@@ -429,40 +463,6 @@ private fun UpdateReleaseContent(
                         )
                 )
             }
-        }
-    }
-
-    // Unknown sources permission guidance (Android 8+) — only shown after strict SHA-256 verification passed
-    if (state.needsInstallPermissionHint && state.downloadedSha256Verified) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedRectangle(14.dp))
-                .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.10f))
-                .border(0.8.dp, MiuixTheme.colorScheme.primary.copy(alpha = 0.25f), RoundedRectangle(14.dp))
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = "需要「安装未知应用」权限",
-                color = MiuixTheme.colorScheme.primary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = "安装包已下载并通过 SHA-256 校验。请在系统设置中允许夢账安装应用，返回后点击「立即安装」即可直接完成升级，无需重复下载。",
-                color = MiuixTheme.colorScheme.onSurface,
-                fontSize = 12.sp,
-                lineHeight = 18.sp
-            )
-            TextButton(
-                text = "前往系统设置授权",
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                onClick = onOpenUnknownSources,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 42.dp)
-            )
         }
     }
 

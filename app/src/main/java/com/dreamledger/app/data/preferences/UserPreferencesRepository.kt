@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.dreamledger.app.BuildConfig
+import com.dreamledger.app.domain.model.AutoUpdateCheckMode
 import com.dreamledger.app.domain.model.DreamColorSpec
 import com.dreamledger.app.domain.model.DreamPaletteStyle
 import com.dreamledger.app.domain.model.GlassMode
@@ -49,6 +50,7 @@ class UserPreferencesRepository @Inject constructor(
         val PREDICTIVE_BACK_ENABLED = booleanPreferencesKey("predictive_back_enabled")
         val SUBPAGE_TRANSITION_STYLE = stringPreferencesKey("subpage_transition_style")
         val AUTO_CHECK_UPDATES_ENABLED = booleanPreferencesKey("auto_check_updates_enabled")
+        val AUTO_UPDATE_CHECK_MODE = stringPreferencesKey("auto_update_check_mode")
         val RECEIVE_PRERELEASE_UPDATES = booleanPreferencesKey("receive_prerelease_updates")
         val IGNORED_UPDATE_VERSION = stringPreferencesKey("ignored_update_version")
         val UPDATE_LAST_CHECKED_AT_MS = longPreferencesKey("update_last_checked_at_ms")
@@ -76,6 +78,13 @@ class UserPreferencesRepository @Inject constructor(
                 SubPageTransitionStyle.KERNELSU_REVEAL
             }
 
+        val autoUpdateMode = prefs[Keys.AUTO_UPDATE_CHECK_MODE]
+            ?.let { runCatching { AutoUpdateCheckMode.valueOf(it) }.getOrNull() }
+            ?: when (prefs[Keys.AUTO_CHECK_UPDATES_ENABLED]) {
+                true -> AutoUpdateCheckMode.BADGE_ONLY
+                else -> AutoUpdateCheckMode.OFF
+            }
+
         UserPreferences(
             themeMode = resolvedThemeMode,
             monetEnabled = monetEnabled,
@@ -100,7 +109,7 @@ class UserPreferencesRepository @Inject constructor(
             privacyMaskEnabled = prefs[Keys.PRIVACY_MASK_ENABLED] ?: false,
             assetsWalletViewEnabled = prefs[Keys.ASSETS_WALLET_VIEW_ENABLED] ?: true,
             subPageTransitionStyle = transitionStyle,
-            autoCheckUpdatesEnabled = prefs[Keys.AUTO_CHECK_UPDATES_ENABLED] ?: true,
+            autoUpdateCheckMode = autoUpdateMode,
             receivePreReleaseUpdates = prefs[Keys.RECEIVE_PRERELEASE_UPDATES] ?: defaultReceivePreReleases,
             ignoredUpdateVersion = prefs[Keys.IGNORED_UPDATE_VERSION] ?: ""
         )
@@ -177,8 +186,18 @@ class UserPreferencesRepository @Inject constructor(
         }
     }
 
+    suspend fun setAutoUpdateCheckMode(mode: AutoUpdateCheckMode) {
+        dataStore.edit {
+            it[Keys.AUTO_UPDATE_CHECK_MODE] = mode.name
+            it[Keys.AUTO_CHECK_UPDATES_ENABLED] = mode != AutoUpdateCheckMode.OFF
+            if (mode != AutoUpdateCheckMode.OFF) {
+                it[Keys.UPDATE_LAST_CHECKED_AT_MS] = 0L
+            }
+        }
+    }
+
     suspend fun setAutoCheckUpdatesEnabled(enabled: Boolean) {
-        dataStore.edit { it[Keys.AUTO_CHECK_UPDATES_ENABLED] = enabled }
+        setAutoUpdateCheckMode(if (enabled) AutoUpdateCheckMode.BADGE_ONLY else AutoUpdateCheckMode.OFF)
     }
 
     suspend fun setReceivePreReleaseUpdates(enabled: Boolean) {
@@ -207,6 +226,8 @@ class UserPreferencesRepository @Inject constructor(
             it[Keys.UPDATE_LAST_CHECKED_AT_MS] = checkedAtMs
             if (!etag.isNullOrBlank()) {
                 it[Keys.UPDATE_RELEASES_ETAG] = etag
+            } else {
+                it.remove(Keys.UPDATE_RELEASES_ETAG)
             }
         }
     }

@@ -166,6 +166,7 @@ fun SplitLiquidGlassDock(
     onTabSelected: (DreamTab) -> Unit,
     onQuickAddClick: () -> Unit,
     onQuickAddLongClick: () -> Unit,
+    hasSettingsUpdateBadge: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val tabs = remember { DreamTab.entries }
@@ -207,6 +208,7 @@ fun SplitLiquidGlassDock(
             contentColor = contentColor,
             accentColor = dreamColors.accentBlue,
             isDark = dreamColors.isDark,
+            hasSettingsUpdateBadge = hasSettingsUpdateBadge,
             modifier = Modifier
                 .weight(1f)
                 .selectableGroup()
@@ -245,6 +247,7 @@ private fun LiquidGlassTabBar(
     contentColor: Color,
     accentColor: Color,
     isDark: Boolean,
+    hasSettingsUpdateBadge: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val tabsCount = tabs.size
@@ -398,12 +401,26 @@ private fun LiquidGlassTabBar(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Icon(
-                        painter = painterResource(tab.iconRes),
-                        contentDescription = if (interactive) tab.label else null,
-                        tint = contentColor,
-                        modifier = Modifier.size(21.dp)
-                    )
+                    Box(
+                        modifier = Modifier.size(width = 26.dp, height = 21.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(tab.iconRes),
+                            contentDescription = if (interactive) tab.label else null,
+                            tint = contentColor,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        if (tab == DreamTab.SETTINGS && hasSettingsUpdateBadge) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(6.dp)
+                                    .clip(capsuleShape)
+                                    .background(Color(0xFFEF4444))
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = tab.label,

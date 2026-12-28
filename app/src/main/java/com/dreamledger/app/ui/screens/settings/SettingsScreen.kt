@@ -278,6 +278,29 @@ fun SettingsScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            val pendingUpdate = state.appUpdate.availableRelease
+            if (state.hasUpdateBadge && pendingUpdate != null) {
+                item(key = "section_pending_update", contentType = "update_banner") {
+                    DreamSectionCard {
+                        ArrowPreference(
+                            title = "发现新版本 v${pendingUpdate.versionName}",
+                            summary = if (pendingUpdate.isPreRelease) {
+                                "测试版更新已就绪 · 点击查看更新内容与 SHA-256 校验安装"
+                            } else {
+                                "正式版更新已就绪 · 点击查看更新内容与 SHA-256 校验安装"
+                            },
+                            startAction = {
+                                SettingsLeadingIcon(
+                                    iconRes = com.dreamledger.app.R.drawable.ic_pref_system_update,
+                                    tint = MiuixTheme.colorScheme.primary
+                                )
+                            },
+                            onClick = viewModel::openUpdateDialog
+                        )
+                    }
+                }
+            }
+
             item(key = "section_appearance", contentType = "pref_group") {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     DreamSectionHeader(title = "外观、触感与高刷")

@@ -212,4 +212,68 @@ class AppUpdateParserTest {
         }
         assertTrue("Expected SecurityException for SHA-256 mismatch", mismatchThrew)
     }
+
+    @Test
+    fun formatsReleaseNotesStrippingCiTableWhilePreservingSha256Extraction() {
+        val combinedBody = """
+            ### 安全与稳定性修复
+            - **口语记账整单实付**：自动识别整单优惠并按比例分摊到子项。
+            - **更新校验加固**：强制校验 `SHA-256` 后才允许拉起安装。
+
+            ---
+
+            | 构建校验项 | 详情 |
+            | :--- | :--- |
+            | **安装包** | `DreamLedger-v1.0.0-beta.5-release.apk` |
+            | **APK SHA-256** | `$sampleApkSha` |
+        """.trimIndent()
+
+        val formatted = AppUpdateParser.formatReleaseNotesForDisplay(combinedBody)
+        assertTrue(formatted.contains("【安全与稳定性修复】"))
+        assertTrue(formatted.contains("• 口语记账整单实付：自动识别整单优惠并按比例分摊到子项。"))
+        assertTrue(formatted.contains("• 更新校验加固：强制校验 SHA-256 后才允许拉起安装。"))
+        assertFalse(formatted.contains("|"))
+        assertFalse(formatted.contains("---"))
+        assertFalse(formatted.contains(sampleApkSha))
+
+        // Raw SHA-256 extraction must still succeed before display formatting
+        val selected = AppUpdateParser.selectLatestUpdate(
+            releases = listOf(
+                GitHubReleaseDto(
+                    tagName = "v1.0.0-beta.5",
+                    name = "夢账 DreamLedger v1.0.0-beta.5",
+                    body = combinedBody,
+                    draft = false,
+                    prerelease = true,
+                    publishedAt = "2026-12-28T10:00:00Z",
+                    htmlUrl = "https://github.com/mengkuikun/DreamLedger/releases/tag/v1.0.0-beta.5",
+                    assets = listOf(
+                        GitHubReleaseAssetDto(
+                            name = "DreamLedger-v1.0.0-beta.5-release.apk",
+                            size = 2500000L,
+                            browserDownloadUrl = "https://github.com/mengkuikun/DreamLedger/releases/download/v1.0.0-beta.5/DreamLedger-v1.0.0-beta.5-release.apk"
+                        )
+                    )
+                )
+            ),
+            currentVersionName = "1.0.0-beta.4",
+            includePreReleases = true
+        )
+        assertNotNull(selected)
+        assertEquals(sampleApkSha, selected!!.expectedSha256)
+        assertEquals(formatted, selected.releaseNotes)
+
+        // Legacy CI-table-only release body should format to empty so dialog displays clean fallback
+        val legacyCiOnlyBody = """
+            ## 夢账 DreamLedger v1.0.0-beta.4
+
+            由 GitHub Actions 自动完成全部 JVM 单元测试、Android Lint 静态检查。
+
+            | 项目 | 详情 |
+            | :--- | :--- |
+            | **APK SHA-256** | `$sampleApkSha` |
+            | **详细变更** | 请查看仓库根目录 `CHANGELOG.md` |
+        """.trimIndent()
+        assertEquals("", AppUpdateParser.formatReleaseNotesForDisplay(legacyCiOnlyBody))
+    }
 }

@@ -201,12 +201,13 @@ object AppUpdateParser {
                 asset.name.endsWith(".sha256.txt", ignoreCase = true)
         }
         val notesSha = extractApkSha256FromNotes(bestDto.body)
+        val cleanNotes = formatReleaseNotesForDisplay(bestDto.body)
 
         return AppUpdateRelease(
             versionName = bestSemVer.normalizedString,
             tagName = bestDto.tagName.ifBlank { "v${bestSemVer.normalizedString}" },
             title = bestDto.name.ifBlank { "夢账 DreamLedger v${bestSemVer.normalizedString}" },
-            releaseNotes = bestDto.body.trim(),
+            releaseNotes = cleanNotes,
             publishedDate = formatPublishedDate(bestDto.publishedAt),
             isPreRelease = bestDto.prerelease || bestSemVer.isPreRelease,
             htmlUrl = bestDto.htmlUrl.ifBlank { RELEASES_WEB_URL },
@@ -217,6 +218,50 @@ object AppUpdateParser {
             expectedSha256 = notesSha
         )
     }
+
+    /**
+     * Strips raw Markdown CI checksum tables and boilerplate from GitHub Release notes,
+     * formatting headings and bullets into clean, readable plain text for the in-app update dialog.
+     */
+    fun formatReleaseNotesForDisplay(rawNotes: String): String {
+        if (rawNotes.isBlank()) return ""
+        val cleanedLines = ArrayList<String>()
+        for (rawLine in rawNotes.replace("\r\n", "\n").lineSequence()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) {
+                if (cleanedLines.isNotEmpty() && cleanedLines.last().isNotEmpty()) {
+                    cleanedLines.add("")
+                }
+                continue
+            }
+            if (trimmed.startsWith("|") && trimmed.endsWith("|")) continue
+            if (trimmed == "---" || trimmed == "***" || trimmed == "___") continue
+            if (trimmed.startsWith("## 夢账 DreamLedger")) continue
+            if (trimmed.startsWith("由 GitHub Actions 自动完成")) continue
+            if (trimmed.contains("CHANGELOG.md") && trimmed.contains("详细变更")) continue
+
+            val formatted = when {
+                trimmed.startsWith("### ") -> "【${stripInlineMarkdown(trimmed.removePrefix("### ").trim())}】"
+                trimmed.startsWith("## ") -> "【${stripInlineMarkdown(trimmed.removePrefix("## ").trim())}】"
+                trimmed.startsWith("- ") || trimmed.startsWith("* ") ->
+                    "• ${stripInlineMarkdown(trimmed.substring(2).trim())}"
+                else -> stripInlineMarkdown(trimmed)
+            }
+            if (formatted.isNotBlank()) {
+                cleanedLines.add(formatted)
+            }
+        }
+        while (cleanedLines.isNotEmpty() && cleanedLines.last().isEmpty()) {
+            cleanedLines.removeAt(cleanedLines.lastIndex)
+        }
+        return cleanedLines.joinToString("\n").trim()
+    }
+
+    private fun stripInlineMarkdown(text: String): String = text
+        .replace(Regex("""\*\*(.+?)\*\*"""), "$1")
+        .replace(Regex("""`([^`]+)`"""), "$1")
+        .replace(Regex("""\[([^]]+)]\([^)]+\)"""), "$1")
+        .trim()
 
     /**
      * Parses `SHA256SUMS.txt` content (`<64-hex>  <filename>`) matching [targetFileName] if provided.
@@ -679,6 +724,59 @@ class AppUpdateRepository @Inject constructor(
             AppUpdateParser.extractSha256FromChecksumFile(text, targetFileName)
         }
     }.getOrNull()
+
+    /**
+     * Deletes leftover `.part` temp files and any cached APK whose SemVer is `<= currentVersionName`
+     * (so once the user upgrades to a newer release and opens it, the spent APK leaves zero residue).
+     */
+    suspend fun cleanupStaleCachedApks(currentVersionName: String): Int = withContext(Dispatchers.IO) {
+        val updatesDir = File(context.cacheDir, "updates")
+        if (!updatesDir.isDirectory) return@withContext 0
+        val currentSemVer = SemVer.parse(currentVersionName)
+        var removed = 0
+        updatesDir.listFiles()?.forEach { file ->
+            if (!file.isFile) return@forEach
+            val shouldDelete = when {
+                file.name.endsWith(".part", ignoreCase = true) -> true
+                file.name.endsWith(".apk", ignoreCase = true) -> {
+                    val fileVer = extractVersionFromApkFileName(file.name)
+                    fileVer == null || (currentSemVer != null && fileVer <= currentSemVer)
+                }
+                else -> false
+            }
+            if (shouldDelete && runCatching { file.delete() }.getOrDefault(false)) {
+                removed++
+            }
+        }
+        if (removed > 0) {
+            DreamLogger.i("Update", "Cleaned up $removed stale cached APK file(s)")
+        }
+        removed
+    }
+
+    /**
+     * Removes all cached update APK files (invoked when the user ignores an update).
+     */
+    suspend fun clearAllCachedApks(): Int = withContext(Dispatchers.IO) {
+        val updatesDir = File(context.cacheDir, "updates")
+        if (!updatesDir.isDirectory) return@withContext 0
+        var removed = 0
+        updatesDir.listFiles()?.forEach { file ->
+            if (file.isFile && runCatching { file.delete() }.getOrDefault(false)) {
+                removed++
+            }
+        }
+        if (removed > 0) {
+            DreamLogger.i("Update", "Cleared $removed cached update APK file(s)")
+        }
+        removed
+    }
+
+    private fun extractVersionFromApkFileName(fileName: String): SemVer? {
+        val match = Regex("""v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)""").find(fileName) ?: return null
+        val candidate = match.groupValues[1].removeSuffix("-release").removeSuffix("-debug")
+        return SemVer.parse(candidate)
+    }
 
     private fun computeFileSha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
