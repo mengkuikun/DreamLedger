@@ -6,12 +6,13 @@
 
 ## 1. 当前代码与发布基线
 
-- **仓库**：`mengkuikun/DreamLedger`（当前为 Private，开源协议 **Apache-2.0**，见 [`LICENSE`](LICENSE)）
-- **分支与最新提交**：`main` @ `a8d6c5a`（与 `origin/main` 完全同步）
-- **最新已发布版本**：`v1.0.0-beta.2`（`versionCode = 2`，`versionName = "1.0.0-beta.2"`，GitHub Pre-release）
-  - Release 页：`https://github.com/mengkuikun/DreamLedger/releases/tag/v1.0.0-beta.2`
-  - 附件：`DreamLedger-v1.0.0-beta.2-release.apk`（`2.4M`）+ `SHA256SUMS.txt`
-- **自动化验证基线**：16 个测试套件 **57 / 57** JVM 单测与端到端仿真通过；`lintDebug` **0 错误 0 警告**；Release R8 **0 编译警告**。
+- **仓库**：`mengkuikun/DreamLedger`（**Public 公开仓库**，开源协议 **Apache-2.0**，见 [`LICENSE`](LICENSE)）
+- **分支与最新功能提交**：`main` @ `1be947d`（紧随 `HANDOFF.md` 同步提交，与 `origin/main` 完全同步）
+- **最新已发布版本**：`v1.0.0-beta.3`（`versionCode = 3`，`versionName = "1.0.0-beta.3"`，GitHub Pre-release）
+  - Release 页：`https://github.com/mengkuikun/DreamLedger/releases/tag/v1.0.0-beta.3`
+  - 附件：`DreamLedger-v1.0.0-beta.3-release.apk`（`2.4M`，SHA-256 `bf084b67505939c6c9a9df0782d30a4829133a4e246f3abcf1a5ed804fb789a7`）+ `SHA256SUMS.txt`
+  - 已通过 GitHub Actions 9 分 15 秒单机流水线：全量单测 + `lintDebug` + `REQUIRE_RELEASE_SIGNING=true` + `apksigner` 与 `beta.2` 永久签名证书 SHA-256 强比对全绿。
+- **自动化验证基线**：22 个测试套件 **80 / 80** JVM 单测与端到端仿真通过；`lintDebug` **0 错误 0 警告**；Debug & Release R8 **0 编译警告**。
 
 ---
 
@@ -19,18 +20,24 @@
 
 - **导航与转场**：官方 `miuix-nav-android:0.9.4`（`NavDisplay` + `rememberNavSystemCornerRadius()`），零闪屏预测性返回，支持「整页滑出揭开 / 缩放悬浮预览 / 关闭」三档；编译目标 **JDK 21**。
 - **外观与主题工作室**：[`ThemeSubScreen.kt`](app/src/main/java/com/dreamledger/app/ui/screens/settings/ThemeSubScreen.kt) 含独立「跟随系统/浅色/深色」、完整 Miuix 0.9.4 Monet 参数（开关、预设/OkHsv 强调色、9 种 `ThemePaletteStyle`、`SPEC_2021`/`SPEC_2025`）及实时联动配色与三档液态玻璃底栏的微型手机预览。
-- **视觉与资产卡包**：低饱和 Monet 联动 Tonal 顶部卡片 + `PressFeedbackType.Tilt / Sink`、月度预算进度条、全局隐私遮罩、账单长按「再来一笔/删除」；资产页为原创圆弧循环翻牌卡包（[`WalletCardDeck.kt`](app/src/main/java/com/dreamledger/app/ui/screens/assets/WalletCardDeck.kt)）与分组列表双视图。
+- **视觉、隐私与资产卡包**：
+  - 低饱和 Monet 联动 Tonal 顶部卡片 + `PressFeedbackType.Tilt / Sink`、月度预算进度条、账单长按「再来一笔/删除」；资产页为原创圆弧循环翻牌卡包（[`WalletCardDeck.kt`](app/src/main/java/com/dreamledger/app/ui/screens/assets/WalletCardDeck.kt)）与分组列表双视图。
+  - 根级 [`LocalPrivacyMaskEnabled`](app/src/main/java/com/dreamledger/app/ui/util/DreamPrivacyMask.kt) 消除切页闪现，全面覆盖账单长按快捷弹窗、统计页总金额/日均月均/Vico Y 轴刻度（遮罩为 `••` 且保留趋势形态）/甜甜圈中心/分类明细及转账源账户余额。
+- **App 内检查更新与直装**：
+  - [`AppUpdateRepository.kt`](app/src/main/java/com/dreamledger/app/data/update/AppUpdateRepository.kt) + [`SemVer.kt`](app/src/main/java/com/dreamledger/app/domain/util/SemVer.kt) + [`ApkInstaller.kt`](app/src/main/java/com/dreamledger/app/data/update/ApkInstaller.kt) + [`AppUpdateDialog.kt`](app/src/main/java/com/dreamledger/app/ui/screens/settings/AppUpdateDialog.kt)。
+  - 支持 `ETag` 304 省配额、HTTP 403/429 自动降级 `releases.atom` SAX 零配额兜底、独立「启动时自动检查更新」（关闭即零联网）与「接收测试版更新（Beta / RC）」开关、流式下载进度条、APK SHA-256 强校验与 `FileProvider` 系统安装器拉起。
+  - **测试版 vs 正式版通道**：均发布到同一 GitHub Releases 页面；Tag 含 `-alpha`/`-beta`/`-rc` 自动标 `Pre-release`（仅开测试版开关可见），无后缀 Tag（如 `v1.0.0`）自动为正式版（所有用户可见，老 Beta 用户也可平滑转正）。
+- **账务一致性、口语解析与备份安全**：
+  - [`LedgerRepository.kt`](app/src/main/java/com/dreamledger/app/data/repository/LedgerRepository.kt) 统一 `importBatchId` + `affectsBalance` 余额判定：关闭「同步更新账户余额」导入的历史流水，在单笔编辑、改金额、换账户、单笔删除与整批撤销时均严格不动真实账户余额。
+  - [`NaturalLanguageBillParser.kt`](app/src/main/java/com/dreamledger/app/domain/util/NaturalLanguageBillParser.kt) 支持显式跨日流式继承、中英文量词过滤、优惠/实付归并、合计过滤与金额不一致核对提醒。
+  - [`BackupManager.kt`](app/src/main/java/com/dreamledger/app/data/backup/BackupManager.kt)（Schema v2，向下兼容 v1）+ [`BackupRestoreDialog.kt`](app/src/main/java/com/dreamledger/app/ui/screens/settings/BackupRestoreDialog.kt)：本地与 WebDAV 恢复统一配备对比预览、异常/空账本拦截、临时文件 `fsync` 强制原子安全快照（失败即中止）与设置页可见「回滚上次恢复前安全快照」入口；本地导出真实落盘关闭后再提示成功。
+- **全量 `TextFieldState` 迁移与键盘防压扁**：
+  - 全项目全部 11 处 `TextField` 均已采用 `TextField(state = rememberTextFieldState())` + `InputTransformation.maxLengthTrim` 单向同步，彻底根治拼音组合态光标跳至词首；[`QuickNaturalBillSheet.kt`](app/src/main/java/com/dreamledger/app/ui/screens/editor/QuickNaturalBillSheet.kt) 预览区已改弹性高度保护底部 46dp 按钮。
 - **设置体系与引导**：
-  - 全设置体系采用 **27 枚零重复** `24dp` 高对比 `onBackground` 圆润实心矢量（26 枚 Material Symbols Rounded + `ic_pref_github.xml`，见 `res/drawable/ic_pref_*.xml`）。
-  - 更新日志默认全收起 + 手风琴互斥展开；更新日志与开源致谢卡片统一使用 Miuix `Card(pressFeedbackType = PressFeedbackType.Sink, showIndication = false)` 消除按压黑框。
-  - 6 步聚光灯引导：第 5 步临时预览圆弧卡包，第 6 步精准框选顶部 2 项防截断。
-- **账务、首装与备份**：
-  - 首装为干净空白账本（5 个 `¥0.00` 账户 + 16 分类）；设置页提供独立批次 `dream_demo_seed_v1` 的「加载/撤回演示数据」，按分精确回滚不污染真实账单。
-  - [`BackupManager.kt`](app/src/main/java/com/dreamledger/app/data/backup/BackupManager.kt) 为 **Schema v2**（含账户、分类、账单、导入批次、商户规则、月度预算与货币符号，100% 兼容 v1），本地 JSON 与 WebDAV（Keystore AES-256-GCM 加密）共用。
-- **桌面图标**：在原彩色图标上补齐了 Android 13+ `<monochrome>` 单色层（彩色默认图标按用户意愿暂保持原样）。
-- **永久 Release 签名与 CI**：
-  - GitHub Secrets 已配齐：`KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`；工作流 [`.github/workflows/android-ci-release.yml`](.github/workflows/android-ci-release.yml) 已验证成功签名并自动清理临时文件。
-  - 公开证书 SHA-256 指纹：`5F:CB:4B:09:A5:01:25:7F:A7:89:67:76:6F:B7:AC:47:77:70:DA:9D:23:80:39:E6:D8:87:6B:95:55:6B:2F:23`。
+  - 30 枚零重复 `24dp` 圆润实心矢量（新增检查更新、自动检查、测试版通道 3 枚）；更新日志默认全收起手风琴 + `PressFeedbackType.Sink`；6 步聚光灯引导。
+- **永久 Release 签名与 CI 硬保护**：
+  - GitHub Secrets 已配齐：`KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`；工作流 [`.github/workflows/android-ci-release.yml`](.github/workflows/android-ci-release.yml) 强制 `REQUIRE_RELEASE_SIGNING=true`、缺失任何 Secret 或 `apksigner` 证书指纹不匹配均立即终止发版。
+  - 永久签名证书 SHA-256 指纹：`5F:CB:4B:09:A5:01:25:7F:A7:89:67:76:6F:B7:AC:47:77:70:DA:9D:23:80:39:E6:D8:87:6B:95:55:6B:2F:23`。
 
 ---
 
@@ -40,13 +47,13 @@
 
 | 变更级别 | `versionName` 示例 | `versionCode` | 适用场景 |
 | :--- | :--- | :--- | :--- |
-| **预发行测试版** | `1.0.0-beta.2` → `1.0.0-rc.1` | 每次发包严格 `+1` | 正式版前的公开测试 / 候选版（GitHub 自动标 Pre-release） |
-| **正式首版** | `1.0.0` | `3`（接续 `beta.2` 的 `2`） | 首个面向长期日常使用的稳定正式版 |
+| **预发行测试版** | `1.0.0-beta.3` → `1.0.0-rc.1` | 每次发包严格 `+1` | 正式版前的公开测试 / 候选版（GitHub 自动标 Pre-release） |
+| **正式首版** | `1.0.0` | `4`（接续 `beta.3` 的 `3`） | 首个面向长期日常使用的稳定正式版 |
 | **PATCH（修订版）** | `1.0.0` → `1.0.1` | 严格 `+1` | 纯 Bug 修复、崩溃修补、小样式/文案优化（无大新功能） |
-| **MINOR（次版本）** | `1.0.1` → `1.1.0` | 严格 `+1` | 向下兼容的新功能上线（如检查更新、周期记账、小组件等），`PATCH` 归零 |
+| **MINOR（次版本）** | `1.0.1` → `1.1.0` | 严格 `+1` | 向下兼容的新功能上线（如周期记账、小组件等），`PATCH` 归零 |
 | **MAJOR（主版本）** | `1.x.x` → `2.0.0` | 严格 `+1` | 架构级大重构、颠覆性 UI 改版或重大数据模型演进，`MINOR`/`PATCH` 归零 |
 
-- **发版三同步铁律**：每次发版前必须同步更新 `app/build.gradle.kts`（`versionCode` / `versionName`）、根目录 `CHANGELOG.md` 与 App 内 `ChangelogRegistry.kt`；Git Tag 必须严格等于 `v${versionName}`（如 `v1.0.0`），确保后续「App 内检查更新」SemVer 对比 100% 准确。
+- **发版三同步铁律**：每次发版前必须同步更新 `app/build.gradle.kts`（`versionCode` / `versionName`）、根目录 `CHANGELOG.md` 与 App 内 `ChangelogRegistry.kt`（单测 `ChangelogRegistryTest` 已自动强校验版本号同步）；Git Tag 必须严格等于 `v${versionName}`（如 `v1.0.0`）。
 - **正式版更新日志归并规范**：内测期保留 `mvp`/`beta` 记录方便自测；**发布 `v1.0.0` 正式版时，将 App 内 `ChangelogRegistry.kt` 与 `CHANGELOG.md` 中的内测修补流水账归并清理为一条面向用户的精炼 `v1.0.0` 正式版发布说明**，此后 App 内更新日志只展示正式版（`1.0.0`、`1.0.1`、`1.1.0`...），`beta`/`rc` 仅留存在 GitHub Pre-release 页面。
 
 ---
@@ -55,38 +62,37 @@
 
 1. **先分析给方案、再自检、确认后动手**：需求不明确或涉及架构/体验取舍时主动询问，绝不盲猜乱改。
 2. **未获明确授权绝不推送/发版**：默认只保存在本地，审阅 `feat` 信息确认后再 `git push` 或打 Tag。
-3. **审美红线**：设置页图标坚持 Style A（`24dp` 圆润实心 + `onBackground`，全页零重复、相邻零撞脸）；卡片点击用 Miuix `PressFeedbackType.Sink / Tilt` + `showIndication = false` 杜绝生硬矩形黑框；界面文案不暴露第三方项目名（如 `KernelSU`，仅开源致谢页保留）。
+3. **审美红线**：设置页图标坚持 Style A（`24dp` 圆润实心 + `onBackground`，全页零重复、相邻零撞脸）；弹窗按钮遵循 Miuix 简洁双按钮结构（不堆多余关闭胶囊）；卡片点击用 Miuix `PressFeedbackType.Sink / Tilt` + `showIndication = false` 杜绝生硬矩形黑框；界面文案不暴露第三方项目名（如 `KernelSU`，仅开源致谢页保留）。
 4. **交付习惯**：修改代码并验证后，附带可点击 `file://` Release / Debug APK 下载链接与验证指标。
 
 ---
 
 ## 5. 下一阶段更新方向备忘（按需由用户挑选排期）
 
-### A. 正式版发布与工程质量
-1. **`v1.0.0` 正式版定版**：真机充分使用 `beta.2` 无问题后，按规范升级至 `1.0.0`（`versionCode = 3`），决定是否公开仓库并发布正式版。
-2. **App 内检查更新**：基于现有 `OkHttp 5` + `kotlinx.serialization` 查询 GitHub Releases API，按 SemVer 对比版本号（可选接收预发行版、展示日志与 SHA-256；支持轻量跳转下载或应用内直装）。*前提：仓库公开或提供公开清单 URL。*
-3. **CI 提速（绝不删审核，反而更严）**：不删任何测试与检查！仅消除两台机器重复冷编译——Tag 发版改为单机按序跑 `testDebugUnitTest + lintDebug + assembleRelease`（顺带把 `lintDebug` 纳入云端强制门禁）并开启 Gradle 构建缓存，耗时可从 ~14 分钟压至 ~5–6 分钟。
+### A. 正式版发布与收尾
+1. **`v1.0.0` 正式版定版**：真机使用公开版 `v1.0.0-beta.3` 验证「App 内检查更新 + 全流程记账/导入/备份」无问题后，升级至 `1.0.0`（`versionCode = 4`），按规范归并更新日志并打 `v1.0.0` Tag 发布首个正式版（老 Beta 用户可通过 App 内检查更新无缝升级转正）。
 
 ### B. 记账效率与财务能力
-4. **删除撤销条（Miuix `SnackbarHost`）**：删除账单后底部浮现 3 秒「已删除 · 撤销」轻提示条，防误删更顺手。
-5. **周期记账 / 固定收支模板**：房租、会员订阅、月薪等支持定期模板一键记账或提醒。
-6. **分分类预算与多维筛选导出**：在月度总预算基础上扩展单分类预算；账单页支持按账户/分类/金额/日期区间组合筛选与导出标准 CSV。
-7. **多账本（长期 v1.2+）**：日常、旅行、装修等独立账本隔离统计。
+2. **删除撤销条（Miuix `SnackbarHost`）**：删除账单后底部浮现 3 秒「已删除 · 撤销」轻提示条，防误删更顺手。
+3. **周期记账 / 固定收支模板**：房租、会员订阅、月薪等支持定期模板一键记账或提醒。
+4. **分分类预算与多维筛选导出**：在月度总预算基础上扩展单分类预算；账单页支持按账户/分类/金额/日期区间组合筛选与导出标准 CSV。
+5. **多账本（长期 v1.2+）**：日常、旅行、装修等独立账本隔离统计。
 
 ### C. 系统融合与视觉质感
-8. **桌面快捷方式 & 小组件（App Shortcuts / Glance Widget）**：长按图标直达精记/口语记账/转账；桌面卡片直显本月支出与预算进度。
-9. **生物识别应用锁（BiometricPrompt）**：指纹/面容解锁进入账本，配合隐私遮罩完善安全闭环。
-10. **HyperOS 折叠大标题 & 微缩趋势线**：启用 Miuix 原生 `TopAppBar` + `MiuixScrollBehavior` 滚动折叠大标题；可选在首页主卡内嵌 Vico 3 无轴微缩消费曲线（Sparkline）。
-11. **品牌桌面图标升级 / 多图标切换（`<activity-alias>`）**：目前彩色图标按要求保持原样，后续有需要再排期。
+6. **桌面快捷方式 & 小组件（App Shortcuts / Glance Widget）**：长按图标直达精记/口语记账/转账；桌面卡片直显本月支出与预算进度。
+7. **生物识别应用锁（BiometricPrompt）**：指纹/面容解锁进入账本，配合全局隐私遮罩完善安全闭环。
+8. **HyperOS 折叠大标题 & 微缩趋势线**：启用 Miuix 原生 `TopAppBar` + `MiuixScrollBehavior` 滚动折叠大标题；可选在首页主卡内嵌 Vico 3 无轴微缩消费曲线（Sparkline）。
+9. **品牌桌面图标升级 / 多图标切换（`<activity-alias>`）**：目前彩色图标按要求保持原样，后续有需要再排期。
 
 ---
 
 ## 6. 关键代码入口速查
 
-- 外壳与 `miuix-nav` 路由：`app/src/main/java/com/dreamledger/app/ui/DreamAppShell.kt`
+- 外壳、隐私分发与 `miuix-nav` 路由：`app/src/main/java/com/dreamledger/app/ui/DreamAppShell.kt`、`ui/util/DreamPrivacyMask.kt`
 - 液态玻璃底栏与物理引擎：`app/src/main/java/com/dreamledger/app/ui/components/glass/`
 - 资产圆弧卡包：`app/src/main/java/com/dreamledger/app/ui/screens/assets/WalletCardDeck.kt`
-- 设置与二级页（主题/关于/日志/致谢）：`app/src/main/java/com/dreamledger/app/ui/screens/settings/`
-- 聚光灯引导：`app/src/main/java/com/dreamledger/app/ui/components/onboarding/SpotlightOnboardingOverlay.kt`
-- 演示数据与备份：`data/local/DatabaseSeeder.kt`、`data/backup/BackupManager.kt`
-- CI 与自动签名发版：`.github/workflows/android-ci-release.yml`
+- 记账与口语解析：`ui/screens/editor/`、`domain/util/NaturalLanguageBillParser.kt`
+- 设置与二级页（主题/关于/日志/致谢/更新/恢复弹窗）：`app/src/main/java/com/dreamledger/app/ui/screens/settings/`
+- 应用内更新与安装：`data/update/{AppUpdateRepository,AppUpdateModels,ApkInstaller}.kt`、`domain/util/SemVer.kt`
+- 演示数据、余额同步与备份：`data/repository/LedgerRepository.kt`、`data/local/DatabaseSeeder.kt`、`data/backup/BackupManager.kt`
+- CI 与强制验签发版：`.github/workflows/android-ci-release.yml`
