@@ -366,9 +366,47 @@ class SettingsViewModel @Inject constructor(
 
     fun clearDemoTransactions() {
         viewModelScope.launch {
-            ledgerRepository.clearAllTransactionsAndResetBalances()
-            DreamLogger.i("Settings", "Cleared all transactions and reset balances", alwaysRecord = true)
-            bannerFlow.value = "已清空全部账单并归零账户余额"
+            runCatching {
+                val summary = backupManager.getCurrentLedgerSummary()
+                val createdSnapshot = if (summary.transactionCount > 0) {
+                    backupManager.createSafetySnapshotOrThrow()
+                    true
+                } else {
+                    false
+                }
+                ledgerRepository.clearAllTransactionsAndResetBalances()
+                createdSnapshot
+            }.onSuccess { createdSnapshot ->
+                val snapshotMeta = backupManager.getSafetySnapshotMeta()
+                backupRestoreFlow.update { it.copy(safetySnapshot = snapshotMeta) }
+                DreamLogger.i(
+                    "Settings",
+                    "Cleared all transactions and reset balances (preClearSnapshot=$createdSnapshot)",
+                    alwaysRecord = true
+                )
+                bannerFlow.value = if (createdSnapshot) {
+                    "已清空全部账单并归零余额（清空前已自动留存安全快照，可随时回滚）"
+                } else {
+                    "已清空全部账单并归零账户余额"
+                }
+            }.onFailure { err ->
+                DreamLogger.e("Settings", "Clear all transactions aborted", err)
+                bannerFlow.value = "清空已中止：${err.message ?: "无法创建安全快照"}"
+            }
+        }
+    }
+
+    fun deleteSafetySnapshot() {
+        viewModelScope.launch {
+            runCatching {
+                backupManager.deleteSafetySnapshot()
+            }.onSuccess {
+                backupRestoreFlow.value = BackupRestoreUiState(safetySnapshot = null)
+                bannerFlow.value = "已删除本地安全快照"
+            }.onFailure { err ->
+                DreamLogger.e("Backup", "Failed to delete safety snapshot", err)
+                bannerFlow.value = "删除安全快照失败：${err.message ?: "磁盘异常"}"
+            }
         }
     }
 
@@ -1040,9 +1078,14 @@ class SettingsViewModel @Inject constructor(
         val release = appUpdateFlow.value.availableRelease ?: return
         if (appUpdateFlow.value.isDownloading) return
 
-        // If already downloaded & verified on disk for this release, trigger installer directly
-        val existingPath = appUpdateFlow.value.downloadedApkPath
-        if (!existingPath.isNullOrBlank()) {
+        // Reuse cached APK only when previously verified AND still matching this release's expected digest
+        val currentUpdate = appUpdateFlow.value
+        val existingPath = currentUpdate.downloadedApkPath
+        val cachedVerified = currentUpdate.downloadedSha256Verified &&
+            !currentUpdate.downloadedSha256.isNullOrBlank() &&
+            !release.expectedSha256.isNullOrBlank() &&
+            currentUpdate.downloadedSha256.equals(release.expectedSha256, ignoreCase = true)
+        if (cachedVerified && !existingPath.isNullOrBlank()) {
             val file = File(existingPath)
             if (file.isFile && file.length() > 0L) {
                 appUpdateFlow.update { it.copy(needsInstallPermissionHint = false, downloadErrorMessage = null) }
@@ -1069,12 +1112,24 @@ class SettingsViewModel @Inject constructor(
                     }
                 )
                 result.onSuccess { outcome ->
+                    if (!outcome.sha256Verified) {
+                        appUpdateFlow.update {
+                            it.copy(
+                                isDownloading = false,
+                                downloadedApkPath = null,
+                                downloadedSha256 = null,
+                                downloadedSha256Verified = false,
+                                downloadErrorMessage = "安装包尚未通过官方 SHA-256 校验，已拦截自动安装，请重试或前往发布页下载。"
+                            )
+                        }
+                        return@onSuccess
+                    }
                     appUpdateFlow.update {
                         it.copy(
                             isDownloading = false,
                             downloadedApkPath = outcome.apkFile.absolutePath,
                             downloadedSha256 = outcome.actualSha256,
-                            downloadedSha256Verified = outcome.sha256Verified,
+                            downloadedSha256Verified = true,
                             downloadErrorMessage = null
                         )
                     }
@@ -1084,6 +1139,9 @@ class SettingsViewModel @Inject constructor(
                         it.copy(
                             isDownloading = false,
                             downloadProgress = null,
+                            downloadedApkPath = null,
+                            downloadedSha256 = null,
+                            downloadedSha256Verified = false,
                             downloadErrorMessage = err.message ?: "下载或校验安装包失败，可尝试通过浏览器下载"
                         )
                     }

@@ -176,4 +176,74 @@ class NaturalLanguageBillParserRegressionTest {
         assertEquals("微信钱包", transfer.bills[0].accountName)
         assertEquals("支付宝", transfer.bills[0].targetAccountName)
     }
+
+    @Test
+    fun wholeOrderSummaryWithActualPayAllocatesProportionallyAndPreservesExactTotal() {
+        val discounted = NaturalLanguageBillParser.parseBatch(
+            input = "咖啡15元，蛋糕20元，合计35元，微信实付30元",
+            accounts = accounts,
+            categories = categories,
+            now = fixedNow,
+            zoneId = zone
+        )
+        assertNull(discounted.errorMessage)
+        assertEquals(2, discounted.bills.size)
+        assertEquals(3_000L, discounted.bills.sumOf { it.amountCents })
+        assertTrue(discounted.bills.all { it.accountName == "微信钱包" })
+        assertNotNull(discounted.warningMessage)
+
+        val exactPay = NaturalLanguageBillParser.parseBatch(
+            input = "咖啡15元，蛋糕20元，合计35元，微信实付35元",
+            accounts = accounts,
+            categories = categories,
+            now = fixedNow,
+            zoneId = zone
+        )
+        assertNull(exactPay.errorMessage)
+        assertEquals(2, exactPay.bills.size)
+        assertEquals(listOf(1_500L, 2_000L), exactPay.bills.map { it.amountCents })
+        assertTrue(exactPay.bills.all { it.accountName == "微信钱包" })
+        assertNull(exactPay.warningMessage)
+
+        val summaryDiscountAndPay = NaturalLanguageBillParser.parseBatch(
+            input = "咖啡15元，蛋糕20元，合计35元，优惠5元，微信实付30元",
+            accounts = accounts,
+            categories = categories,
+            now = fixedNow,
+            zoneId = zone
+        )
+        assertEquals(2, summaryDiscountAndPay.bills.size)
+        assertEquals(3_000L, summaryDiscountAndPay.bills.sumOf { it.amountCents })
+        assertTrue(summaryDiscountAndPay.bills.all { it.accountName == "微信钱包" })
+    }
+
+    @Test
+    fun inheritsPreviousMonthWhenSubsequentSegmentOmitsMonth() {
+        val riResult = NaturalLanguageBillParser.parseBatch(
+            input = "12月25日午餐20，26日晚餐30",
+            accounts = accounts,
+            categories = categories,
+            now = fixedNow,
+            zoneId = zone
+        )
+        assertNull(riResult.errorMessage)
+        assertEquals(2, riResult.bills.size)
+        assertEquals(listOf(2_000L, 3_000L), riResult.bills.map { it.amountCents })
+        assertEquals(LocalDate.of(2026, 12, 25), billDate(riResult.bills[0].occurredAt))
+        assertEquals(LocalDate.of(2026, 12, 26), billDate(riResult.bills[1].occurredAt))
+        assertTrue(!riResult.bills[1].note.contains("26日"))
+
+        val haoResult = NaturalLanguageBillParser.parseBatch(
+            input = "12月25日午餐20，26号晚餐30",
+            accounts = accounts,
+            categories = categories,
+            now = fixedNow,
+            zoneId = zone
+        )
+        assertNull(haoResult.errorMessage)
+        assertEquals(2, haoResult.bills.size)
+        assertEquals(listOf(2_000L, 3_000L), haoResult.bills.map { it.amountCents })
+        assertEquals(LocalDate.of(2026, 12, 25), billDate(haoResult.bills[0].occurredAt))
+        assertEquals(LocalDate.of(2026, 12, 26), billDate(haoResult.bills[1].occurredAt))
+    }
 }

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 下载最新版本 & 更新日志
+    url: https://github.com/mengkuikun/DreamLedger/releases
+    about: 查看所有正式版与公测版 APK 安装包及 SHA-256 校验值

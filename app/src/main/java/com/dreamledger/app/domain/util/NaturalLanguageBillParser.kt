@@ -53,6 +53,7 @@ object NaturalLanguageBillParser {
     private val FULL_DATE_RE = Regex("""(\d{4})[年.\-/](\d{1,2})[月.\-/](\d{1,2})[日号]?""")
     private val MONTH_DAY_RE = Regex("""(\d{1,2})月(\d{1,2})[日号]?""")
     private val HEAD_DOT_DATE_RE = Regex("""^\s*(\d{1,2})[.\-/](\d{1,2})(?:\s+|$)""")
+    private val DAY_ONLY_DATE_RE = Regex("""(?<![0-9A-Za-z.月])(\d{1,2})[日号](?!\d|[线楼门室座电车口厅栋排电池])""")
     private val RELATIVE_DATE_RE = Regex("""(大前天|前天|昨天|今天|今日|当天|后天|明天)""")
     private val WEEKDAY_RE = Regex("""(上)?(?:周|星期|礼拜)([一二三四五六日天])""")
 
@@ -254,15 +255,20 @@ object NaturalLanguageBillParser {
         val warnings = ArrayList<String>()
         var runningDate: LocalDate? = null
         var runningDateStartIndex = 0
+        var pendingOrderScopeStart: Int? = null
+        var pendingOrderScopeEnd = 0
+        var lastWholeOrderWarningIndex: Int? = null
 
         segments.forEachIndexed { idx, segment ->
-            val explicitDate = parseExplicitDate(segment, today)
+            val previousRunningDate = runningDate
+            val explicitDate = parseExplicitDate(segment, today, referenceDate = previousRunningDate)
             if (explicitDate != null) {
                 runningDate = explicitDate
                 runningDateStartIndex = drafts.size
+                pendingOrderScopeStart = null
             }
             val inheritedDate = explicitDate ?: runningDate
-            val cleanForClause = stripDateAndTime(segment).trim()
+            val cleanForClause = stripDateAndTime(segment, stripDayOnly = previousRunningDate != null).trim()
             val clauseAmount = extractBestAmount(cleanForClause)?.cents
 
             // 1. Standalone summary total clause (e.g. "共50", "合计50元", "一共花了88")
@@ -270,51 +276,112 @@ object NaturalLanguageBillParser {
                 val scopeStart = if (drafts.size - runningDateStartIndex >= 2) runningDateStartIndex else 0
                 val groupDrafts = drafts.subList(scopeStart, drafts.size)
                 val groupSum = groupDrafts.sumOf { resolveEffectiveAmount(it) }
-                // Propagate account mentioned in summary clause if prior items had no explicit account
-                val summaryAccount = matchAccountExactOrAlias(cleanForClause, accounts)
-                if (summaryAccount != null) {
-                    groupDrafts.forEach { d ->
-                        if (!d.hasExplicitAccount && d.bill.type != TransactionType.TRANSFER) {
-                            d.bill = d.bill.copy(
-                                accountId = summaryAccount.id,
-                                accountName = summaryAccount.name,
-                                accountWarning = null
-                            )
-                        }
-                    }
-                }
+                propagateAccountToGroup(matchAccountExactOrAlias(cleanForClause, accounts), groupDrafts)
                 if (groupSum != clauseAmount) {
                     warnings.add(
                         "输入合计 ${MoneyFormatter.formatCents(clauseAmount)} 与明细小计 ${MoneyFormatter.formatCents(groupSum)} 不一致，请核对"
                     )
                 }
+                if (groupDrafts.size >= 2) {
+                    pendingOrderScopeStart = scopeStart
+                    pendingOrderScopeEnd = drafts.size
+                    lastWholeOrderWarningIndex = null
+                }
                 return@forEachIndexed
             }
 
-            // 2. Standalone discount clause attached to the preceding item (e.g. "优惠5元", "立减3元", "满减10")
+            // 2. Standalone discount clause (e.g. "优惠5元", "立减3元", "满减10")
             if (drafts.isNotEmpty() && clauseAmount != null && isDiscountClause(cleanForClause)) {
-                val target = drafts.last()
-                target.discountCents += clauseAmount
+                val orderStart = pendingOrderScopeStart
+                if (orderStart != null && pendingOrderScopeEnd == drafts.size && pendingOrderScopeEnd - orderStart >= 2) {
+                    val groupDrafts = drafts.subList(orderStart, pendingOrderScopeEnd)
+                    val baseSum = groupDrafts.sumOf { resolveEffectiveAmount(it) }
+                    if (clauseAmount in 1L until baseSum) {
+                        val targetTotal = baseSum - clauseAmount
+                        allocateWholeOrderAmount(groupDrafts, targetTotal)
+                        val msg = "已按整单优惠 ${MoneyFormatter.formatCents(clauseAmount)}（实付 ${MoneyFormatter.formatCents(targetTotal)}）按比例分摊到 ${groupDrafts.size} 笔，点击单笔可微调"
+                        lastWholeOrderWarningIndex?.let { idxWarn ->
+                            warnings[idxWarn] = msg
+                        } ?: run {
+                            warnings.add(msg)
+                            lastWholeOrderWarningIndex = warnings.lastIndex
+                        }
+                    } else {
+                        warnings.add("整单优惠金额不小于明细小计，暂保留原价请核对")
+                    }
+                } else {
+                    val target = drafts.last()
+                    target.discountCents += clauseAmount
+                }
                 return@forEachIndexed
             }
 
-            // 3. Standalone actual-paid clause overriding the preceding item (e.g. "实付20元", "微信实付20")
+            // 3. Standalone actual-paid clause (e.g. "实付20元", "微信实付30元")
             if (drafts.isNotEmpty() && clauseAmount != null && isActualPayClause(cleanForClause)) {
-                val target = drafts.last()
-                target.actualPayCents = clauseAmount
-                val payAccount = matchAccountExactOrAlias(cleanForClause, accounts)
-                if (payAccount != null && target.bill.type != TransactionType.TRANSFER) {
-                    target.bill = target.bill.copy(
-                        accountId = payAccount.id,
-                        accountName = payAccount.name,
-                        accountWarning = null
-                    )
-                    target.hasExplicitAccount = true
+                val explicitOrderStart = pendingOrderScopeStart
+                val hasExplicitMultiSummary = explicitOrderStart != null &&
+                    pendingOrderScopeEnd == drafts.size &&
+                    pendingOrderScopeEnd - explicitOrderStart >= 2
+                val implicitScopeStart = if (drafts.size - runningDateStartIndex >= 2) runningDateStartIndex else 0
+                val hasImplicitGroup = drafts.size - implicitScopeStart >= 2
+                val implicitOriginalSum = if (hasImplicitGroup) {
+                    drafts.subList(implicitScopeStart, drafts.size).sumOf { it.originalCents }
+                } else {
+                    0L
+                }
+                val isImplicitMultiOrderPay = !hasExplicitMultiSummary &&
+                    hasImplicitGroup &&
+                    clauseAmount > drafts.last().originalCents &&
+                    clauseAmount <= implicitOriginalSum
+
+                if (hasExplicitMultiSummary || isImplicitMultiOrderPay) {
+                    val scopeStart = if (hasExplicitMultiSummary) explicitOrderStart else implicitScopeStart
+                    val groupDrafts = drafts.subList(scopeStart, drafts.size)
+                    propagateAccountToGroup(matchAccountExactOrAlias(cleanForClause, accounts), groupDrafts)
+                    val originalSum = groupDrafts.sumOf { it.originalCents }
+                    if (clauseAmount == originalSum) {
+                        groupDrafts.forEach { d ->
+                            d.actualPayCents = null
+                            d.discountCents = 0L
+                        }
+                        lastWholeOrderWarningIndex?.let { idxWarn ->
+                            if (idxWarn in warnings.indices) warnings.removeAt(idxWarn)
+                        }
+                    } else {
+                        allocateWholeOrderAmount(groupDrafts, clauseAmount)
+                        val msg = if (clauseAmount < originalSum) {
+                            "已按整单实付 ${MoneyFormatter.formatCents(clauseAmount)}（较明细优惠 ${MoneyFormatter.formatCents(originalSum - clauseAmount)}）按比例分摊到 ${groupDrafts.size} 笔，点击单笔可微调"
+                        } else {
+                            "整单实付 ${MoneyFormatter.formatCents(clauseAmount)} 高于明细小计 ${MoneyFormatter.formatCents(originalSum)}，已按比例分摊到 ${groupDrafts.size} 笔，请核对"
+                        }
+                        lastWholeOrderWarningIndex?.let { idxWarn ->
+                            warnings[idxWarn] = msg
+                        } ?: run {
+                            warnings.add(msg)
+                            lastWholeOrderWarningIndex = warnings.lastIndex
+                        }
+                    }
+                    pendingOrderScopeStart = null
+                    lastWholeOrderWarningIndex = null
+                } else {
+                    val target = drafts.last()
+                    target.actualPayCents = clauseAmount
+                    val payAccount = matchAccountExactOrAlias(cleanForClause, accounts)
+                    if (payAccount != null && target.bill.type != TransactionType.TRANSFER) {
+                        target.bill = target.bill.copy(
+                            accountId = payAccount.id,
+                            accountName = payAccount.name,
+                            accountWarning = null
+                        )
+                        target.hasExplicitAccount = true
+                    }
                 }
                 return@forEachIndexed
             }
 
             // 4. Normal standalone transaction segment
+            pendingOrderScopeStart = null
+            lastWholeOrderWarningIndex = null
             val parsed = parseSingle(
                 rawInput = segment,
                 accounts = accounts,
@@ -369,6 +436,49 @@ object NaturalLanguageBillParser {
                 errorMessage = null,
                 warningMessage = warnings.distinct().joinToString("；").ifBlank { null }
             )
+        }
+    }
+
+    private fun propagateAccountToGroup(account: AccountModel?, groupDrafts: List<ClauseDraft>) {
+        if (account == null) return
+        groupDrafts.forEach { d ->
+            if (!d.hasExplicitAccount && d.bill.type != TransactionType.TRANSFER) {
+                d.bill = d.bill.copy(
+                    accountId = account.id,
+                    accountName = account.name,
+                    accountWarning = null
+                )
+            }
+        }
+    }
+
+    /**
+     * Proportionally allocates [targetTotalCents] across [groupDrafts] in exact integer cents
+     * using each item's [ClauseDraft.originalCents] as weight, guaranteeing sum == [targetTotalCents].
+     */
+    private fun allocateWholeOrderAmount(groupDrafts: List<ClauseDraft>, targetTotalCents: Long) {
+        if (groupDrafts.isEmpty() || targetTotalCents <= 0L) return
+        val weights = groupDrafts.map { it.originalCents.coerceAtLeast(1L) }
+        val weightSum = weights.sum()
+        val ensurePositivePerItem = targetTotalCents >= groupDrafts.size
+        var allocated = 0L
+        groupDrafts.forEachIndexed { i, d ->
+            val share = if (i == groupDrafts.lastIndex) {
+                (targetTotalCents - allocated).coerceAtLeast(0L)
+            } else {
+                val remainingItemsAfter = (groupDrafts.size - 1 - i).toLong()
+                val rawShare = BigDecimal.valueOf(targetTotalCents)
+                    .multiply(BigDecimal.valueOf(weights[i]))
+                    .divide(BigDecimal.valueOf(weightSum), 0, RoundingMode.HALF_UP)
+                    .toLong()
+                val minAllowed = if (ensurePositivePerItem) 1L else 0L
+                val maxAllowed = (targetTotalCents - allocated - if (ensurePositivePerItem) remainingItemsAfter else 0L)
+                    .coerceAtLeast(minAllowed)
+                rawShare.coerceIn(minAllowed, maxAllowed)
+            }
+            allocated += share
+            d.actualPayCents = share
+            d.discountCents = 0L
         }
     }
 
@@ -494,12 +604,13 @@ object NaturalLanguageBillParser {
             }
         }
 
-        val explicitDate = parseExplicitDate(working, now.toLocalDate())
+        val explicitDate = parseExplicitDate(working, now.toLocalDate(), referenceDate = inheritedDate)
         val finalDate = explicitDate ?: inheritedDate ?: now.toLocalDate()
         val parsedTime = parseTime(working) ?: now.toLocalTime()
         val occurredAt = LocalDateTime.of(finalDate, parsedTime).atZone(zoneId).toInstant().toEpochMilli()
 
-        val textForAmount = stripDateAndTime(working)
+        val stripDayOnly = inheritedDate != null
+        val textForAmount = stripDateAndTime(working, stripDayOnly = stripDayOnly)
         val amountExtraction = extractBestAmount(textForAmount) ?: return null
         val amountCents = amountExtraction.cents
 
@@ -538,7 +649,8 @@ object NaturalLanguageBillParser {
             matchedAccounts = listOfNotNull(fromResolution.account, targetAccount),
             mentionedAccountToken = fromResolution.matchedToken,
             matchedCategoryName = resolvedCategory?.name,
-            type = resolvedType
+            type = resolvedType,
+            stripDayOnly = stripDayOnly
         )
 
         return ParsedNaturalBill(
@@ -759,7 +871,11 @@ object NaturalLanguageBillParser {
      * Crucially distinguishes explicit "今天/今日/当天" (returns [today]) from omitted dates (`null`)
      * so cross-day batches like "昨天吃饭一百二，今天早餐八块五" resolve each segment accurately.
      */
-    internal fun parseExplicitDate(text: String, today: LocalDate): LocalDate? {
+    internal fun parseExplicitDate(
+        text: String,
+        today: LocalDate,
+        referenceDate: LocalDate? = null
+    ): LocalDate? {
         FULL_DATE_RE.find(text)?.let { m ->
             val y = m.groupValues[1].toIntOrNull()
             val mo = m.groupValues[2].toIntOrNull()
@@ -780,6 +896,14 @@ object NaturalLanguageBillParser {
             val d = m.groupValues[2].toIntOrNull()
             if (mo != null && d != null && mo in 1..12 && d in 1..31) {
                 runCatching { return LocalDate.of(today.year, mo, d) }
+            }
+        }
+        if (referenceDate != null) {
+            DAY_ONLY_DATE_RE.find(text)?.let { m ->
+                val d = m.groupValues[1].toIntOrNull()
+                if (d != null && d in 1..31) {
+                    runCatching { return LocalDate.of(referenceDate.year, referenceDate.monthValue, d) }
+                }
             }
         }
         RELATIVE_DATE_RE.find(text)?.let { m ->
@@ -847,18 +971,21 @@ object NaturalLanguageBillParser {
         else -> null
     }
 
-    private fun stripDate(text: String): String {
+    private fun stripDate(text: String, stripDayOnly: Boolean = false): String {
         var t = text
         t = FULL_DATE_RE.replace(t, " ")
         t = MONTH_DAY_RE.replace(t, " ")
         t = HEAD_DOT_DATE_RE.replace(t, " ")
+        if (stripDayOnly) {
+            t = DAY_ONLY_DATE_RE.replace(t, " ")
+        }
         t = RELATIVE_DATE_RE.replace(t, " ")
         t = WEEKDAY_RE.replace(t, " ")
         return t
     }
 
-    private fun stripDateAndTime(text: String): String {
-        return TIME_RE.replace(stripDate(text), " ")
+    private fun stripDateAndTime(text: String, stripDayOnly: Boolean = false): String {
+        return TIME_RE.replace(stripDate(text, stripDayOnly = stripDayOnly), " ")
     }
 
     private fun detectTransferAccounts(
@@ -1008,9 +1135,10 @@ object NaturalLanguageBillParser {
         matchedAccounts: List<AccountModel>,
         mentionedAccountToken: String?,
         matchedCategoryName: String?,
-        type: TransactionType
+        type: TransactionType,
+        stripDayOnly: Boolean = false
     ): String {
-        var cleaned = stripDateAndTime(raw)
+        var cleaned = stripDateAndTime(raw, stripDayOnly = stripDayOnly)
 
         // 1. Remove extracted amounts (Arabic scaled/unit, currency-prefixed, Chinese numerals, bare Arabic)
         cleaned = ARABIC_SCALED_OR_UNIT_RE.replace(cleaned, " ")

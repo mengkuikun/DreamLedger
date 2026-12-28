@@ -57,8 +57,9 @@ import com.dreamledger.app.data.local.entity.ImportBatchEntity
 import com.dreamledger.app.domain.model.AccountModel
 import com.dreamledger.app.domain.model.CategoryModel
 import com.dreamledger.app.domain.model.TransactionType
-import com.dreamledger.app.domain.util.MoneyFormatter
 import com.dreamledger.app.ui.theme.LocalDreamColors
+import com.dreamledger.app.ui.util.LocalPrivacyMaskEnabled
+import com.dreamledger.app.ui.util.PrivacyMoneyFormatter
 import com.dreamledger.app.ui.util.dreamScrollEndHaptic
 import com.kyant.shapes.Capsule
 import com.kyant.shapes.RoundedRectangle
@@ -392,12 +393,14 @@ internal fun ExternalBillImportDialog(
     onCopyDeepLinkTemplate: (String) -> Unit
 ) {
     val dreamColors = LocalDreamColors.current
+    val globalPrivacyMasked = LocalPrivacyMaskEnabled.current
     val context = LocalContext.current
     val zone = remember { ZoneId.systemDefault() }
     val deepLinkTemplate = "dreamledger://add?type=expense&amount=28.5&account=微信&category=餐饮&note=牛肉面"
 
     var modeTab by remember(show) { mutableIntStateOf(0) } // 0 = 导入预览, 1 = 导入记录
     var filterTab by remember(state.preview) { mutableIntStateOf(0) } // 0 = 新增, 1 = 重复, 2 = 跳过/退款
+    var maskPreviewAmounts by remember(state.preview) { mutableStateOf(false) }
     var editingCategoryItem by remember { mutableStateOf<ExternalBillPreviewItem?>(null) }
     var editingAccountItem by remember { mutableStateOf<ExternalBillPreviewItem?>(null) }
     var pendingUndoBatch by remember { mutableStateOf<ImportBatchEntity?>(null) }
@@ -477,8 +480,18 @@ internal fun ExternalBillImportDialog(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val expenseStr = PrivacyMoneyFormatter.formatCents(
+                                        batch.expenseCents,
+                                        currencySymbol,
+                                        globalPrivacyMasked
+                                    )
+                                    val incomeStr = PrivacyMoneyFormatter.formatCents(
+                                        batch.incomeCents,
+                                        currencySymbol,
+                                        globalPrivacyMasked
+                                    )
                                     Text(
-                                        text = "$timeStr · 支出 ${MoneyFormatter.formatCents(batch.expenseCents, currencySymbol)} · 收入 ${MoneyFormatter.formatCents(batch.incomeCents, currencySymbol)}",
+                                        text = "$timeStr · 支出 $expenseStr · 收入 $incomeStr",
                                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                         style = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum")
                                     )
@@ -602,11 +615,46 @@ internal fun ExternalBillImportDialog(
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                             fontSize = 11.sp
                         )
-                        Text(
-                            text = "预计净支出 ${MoneyFormatter.formatCents(preview.totalExpenseCents, currencySymbol)}   预计净收入 ${MoneyFormatter.formatCents(preview.totalIncomeCents, currencySymbol)}",
-                            color = MiuixTheme.colorScheme.onSurface,
-                            style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val previewExpenseStr = PrivacyMoneyFormatter.formatCents(
+                                preview.totalExpenseCents,
+                                currencySymbol,
+                                maskPreviewAmounts
+                            )
+                            val previewIncomeStr = PrivacyMoneyFormatter.formatCents(
+                                preview.totalIncomeCents,
+                                currencySymbol,
+                                maskPreviewAmounts
+                            )
+                            Text(
+                                text = "预计净支出 $previewExpenseStr   预计净收入 $previewIncomeStr",
+                                color = MiuixTheme.colorScheme.onSurface,
+                                style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(Capsule())
+                                    .background(MiuixTheme.colorScheme.surfaceContainer)
+                                    .clickable { maskPreviewAmounts = !maskPreviewAmounts }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    painter = painterResource(
+                                        if (maskPreviewAmounts) LucideR.drawable.lucide_ic_eye_off
+                                        else LucideR.drawable.lucide_ic_eye
+                                    ),
+                                    contentDescription = if (maskPreviewAmounts) "显示核对金额" else "隐藏预览金额",
+                                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
                     }
 
                     // Filter Tabs: Importable / Duplicate / Skipped & Refunded
@@ -671,6 +719,7 @@ internal fun ExternalBillImportDialog(
                                 PreviewBillItemCard(
                                     item = item,
                                     currencySymbol = currencySymbol,
+                                    privacyMaskEnabled = maskPreviewAmounts,
                                     zone = zone,
                                     onEditCategory = { editingCategoryItem = item },
                                     onEditAccount = { editingAccountItem = item },
@@ -894,6 +943,7 @@ internal fun ExternalBillImportDialog(
 private fun PreviewBillItemCard(
     item: ExternalBillPreviewItem,
     currencySymbol: String,
+    privacyMaskEnabled: Boolean,
     zone: ZoneId,
     onEditCategory: () -> Unit,
     onEditAccount: () -> Unit,
@@ -902,7 +952,7 @@ private fun PreviewBillItemCard(
     val dreamColors = LocalDreamColors.current
     val dateStr = Instant.ofEpochMilli(item.occurredAt).atZone(zone).format(previewDateFormatter)
     val amountText = (if (item.type == TransactionType.INCOME) "+" else "-") +
-        MoneyFormatter.formatCents(item.amountCents, currencySymbol)
+        PrivacyMoneyFormatter.formatCents(item.amountCents, currencySymbol, privacyMaskEnabled)
     val amountColor = if (item.type == TransactionType.INCOME) dreamColors.income else dreamColors.expense
 
     Column(

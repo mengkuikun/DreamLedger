@@ -1,63 +1,135 @@
-# 夢账（DreamLedger）
+<div align="center">
+
+# 夢账 · DreamLedger
+
+**原生 Android 个人记账应用 · 澎湃极简美学 · 真·液态玻璃悬浮底栏 · 120Hz / 144Hz 满帧优先 · 本地离线零遥测**
+
+[![License](https://img.shields.io/badge/License-Apache--2.0-0D84FF?style=for-the-badge)](LICENSE)
+[![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-34C759?style=for-the-badge)](app/build.gradle.kts)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?style=for-the-badge)](gradle/libs.versions.toml)
+[![Releases](https://img.shields.io/github/v/release/mengkuikun/DreamLedger?include_prereleases&label=Latest%20Build&color=FF6B35&style=for-the-badge)](https://github.com/mengkuikun/DreamLedger/releases)
+
+<br />
+
+<a href="https://github.com/mengkuikun/DreamLedger/releases">
+  <img src="https://img.shields.io/badge/下载最新版本_APK-GitHub_Releases-0D84FF?style=for-the-badge&logo=android&logoColor=white" alt="下载最新版本 APK" />
+</a>
+&nbsp;
+<a href="https://github.com/mengkuikun/DreamLedger/issues/new/choose">
+  <img src="https://img.shields.io/badge/反馈问题_&_建议-GitHub_Issues-222222?style=for-the-badge&logo=github&logoColor=white" alt="反馈问题与建议" />
+</a>
+
+</div>
+
+---
 
 > [!NOTE]
-> **当前处于公开 Beta 测试阶段（`v1.0.0-beta.3`）**：核心账务、余额一致性与备份回滚已通过全量自动化回归测试，但仍处于持续打磨期。日常使用建议定期通过「本地 JSON」或「WebDAV 云备份」留存副本，欢迎通过 Issues 反馈体验建议或问题。
+> **当前处于公开 Beta 测试阶段（`v1.0.0-beta.4`）**：核心账务余额一致性、备份原子安全快照回滚与自动化回归测试已就绪，但仍处于打磨演进期。建议日常通过「本地 JSON」或「WebDAV 云备份」定期留存副本，欢迎通过 [GitHub Issues](https://github.com/mengkuikun/DreamLedger/issues/new/choose) 反馈体验建议。
 
-一款基于原生 Android（Kotlin + Jetpack Compose）构建的现代个人记账应用，融合 **KernelSU × Miuix** 的澎湃极简卡片美学与 **Kyant0 真·液态玻璃**分体悬浮底栏，面向 **120Hz / 144Hz 高刷设备**深度优化。
+## 界面预览
 
-## 核心亮点
+<table>
+  <tr>
+    <td align="center" width="20%">
+      <img src="docs/screenshots/01-ledger.png" alt="账单首页与液态玻璃底栏" /><br />
+      <sub><b>账单首页</b></sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="docs/screenshots/02-assets-deck.png" alt="资产循环弧线翻卡堆" /><br />
+      <sub><b>资产翻卡堆</b></sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="docs/screenshots/03-stats.png" alt="收支趋势与分类统计" /><br />
+      <sub><b>收支统计</b></sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="docs/screenshots/04-spoken-bill.png" alt="长按口语极速记账" /><br />
+      <sub><b>口语极速记账</b></sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="docs/screenshots/05-theme-studio.png" alt="Monet 主题工作室与液态玻璃材质" /><br />
+      <sub><b>主题工作室</b></sub>
+    </td>
+  </tr>
+</table>
 
-- **KernelSU × Miuix 原生质感界面**
-  - 以 `miuix` 为唯一主题与组件底座，浅色模式采用柔灰画布托起纯白 G2 超椭圆卡片，深色模式采用 AMOLED 纯黑底 + 深灰卡片，支持 **跟随系统 / 浅色 / 深色 / Monet 动态取色**。
-  - 首页与资产页配备正统 KernelSU / HyperOS 低饱和 Monet 联动柔光状态主卡（`PressFeedbackType.Tilt` 3D 按压、顶部镜面高光细边与右下角低透明水印）与可点击跳转统计的双列指标卡（`PressFeedbackType.Sink`），支持动效年月胶囊切换与全页面 **KernelSU 同源列表触顶/触底轻震**（独立开关控制）。
-  - 资产页升级为 **循环弧线翻卡堆（Circular Arc Flip Deck）**：固定舞台零嵌套滚动冲突，支持上下滑动正弦弧无限循环翻卡、常驻焦点卡快捷操作与最近 3 笔流水、分类筛选胶囊、账户 `OkHsvColorPicker` 自由调色，以及右上角一键切换「卡包 ↔ 分组列表」。
-- **Kyant0 真·液态玻璃分体悬浮底栏**
-  - 基于 `Kyant0/AndroidLiquidGlass`（`io.github.kyant0:backdrop`）打造左右材质同源的分体悬浮 Dock：左侧为 4-Tab（账单 / 统计 / 资产 / 设置）液态玻璃滑动胶囊，支持**整栏拖拽、快甩惯性过冲、左右完全对称的刹车果冻回弹与真实透镜折射/色散**；右侧为同源圆形液态玻璃「`+` 记一笔」按钮（**单点精准记账 / 长按口语极速记账**）。
-  - 严格控制玻璃实例预算，支持三级优雅降级：**Android 13+（API 33+）完整 AGSL 透镜折射 / Android 12（API 31–32）模糊毛玻璃 / Android 8–11（API 26–30）高光半透明磨砂**。
-  - 设置页提供完全独立的双通道触感开关：**「底栏与控件触感」** 与 **「列表触顶/触底轻震」**，并将「主题与外观」「关于夢账」「更新日志时间线」「第三方开源库致谢」升级为原生 `miuix-nav` 二级页面，内置零依赖 6 步 **聚光灯使用引导**（支持随时重看）与 **App 内检查更新及 SHA-256 强校验直装**（支持稳定版 / Beta 测试版通道切换，关闭自动检查即零联网）。
-- **120Hz / 144Hz 高刷优先性能体系**
-  - 启动主动匹配当前物理分辨率下的最高刷新率 `Display.Mode`（支持 90 / 120 / 144Hz+）。
-  - 底栏拖拽、卡包切卡与聚光灯引导均在 `graphicsLayer` 阶段零重组运行；数据库、分组统计、账单解析与 WebDAV 请求全异步离主线程。
-  - 设置页内置可选 **实时 FPS / P95 帧耗时监测浮标（FPS HUD）** 与 **本地环形崩溃/诊断日志**（自动脱敏凭据，支持应用内查看、复制与 SAF 导出 `.log`）。
-- **完整记账、口语解析、账单导入与云同步闭环**
-  - **首页账单与记账**：月度切换、关键字搜索、月度预算胶囊进度条（含剩余日均可用）、全局零闪现金额隐私遮罩、账单单行长按快捷菜单（「再来一笔」/「删除」）、支出/收入/转账编辑与记账计算器键盘（支持 `28.5+12` 边算边记），全程使用整数分（`Long`）精确记账与 Room `@Transaction` 原子余额同步。
-  - **长按 `+` 离线口语极速记账**：纯本地零延迟解析一句话连续多笔消费（如 `昨天 午餐32，拿铁18，打车15`、`打车25元，优惠5元，实付20元`、`昨天吃饭一百二，今天早餐八块五`），支持中文数字与万/千单位、跨日流式继承、量词过滤、优惠实付归并、合计核对提醒、15 家银行品牌匹配、未建账户提醒、多笔预览原地微调与一键批量入账；同时支持 `dreamledger://add` 外部快捷记账协议。
-  - **微信 / 支付宝官方账单离线导入与交互预览**：零重型依赖纯 Kotlin 解析微信 `.xlsx`（2025 年 7 月起新格式）/ 旧版 `.csv` 与支付宝新旧版 `.csv`（UTF-8 / GB18030 自动探测）；支持交易单号唯一去重、中性流转过滤、部分退款冲减原支出、单行修改分类与商户规则自动学习、**「同步更新账户余额」开关（默认关闭且单笔删改/整批撤销均严守余额口径）** 及 **一键整批撤销**。
-  - **统计分析与资产管理**：基于 **Vico 3** 实现按月折线面积图、按年柱状图与分类环形占比；支持多账户循环翻卡堆与分组列表双视图、随时校准真实余额与账户间转账。
-  - **本地与 WebDAV 云备份**：支持 SAF 本地 JSON（Schema v2，向下兼容 v1）全量导出与恢复；内置基于 **OkHttp 5** 的标准 RFC 4918 WebDAV 云同步（支持坚果云、InfiniCLOUD、Nextcloud/NAS 与远端缺失目录自动逐级 `MKCOL` 创建），密码经 **Android Keystore AES-256-GCM** 加密存储；本地与云端恢复统一配备**恢复前对比预览、异常/空账本拦截、强制原子安全快照（失败即中止）与设置页可见一键回滚入口**。
+---
+
+## 本地离线与隐私保护
+
+夢账坚持 **Local-First（本地优先）** 架构，你的每一笔个人账务都完全由你自己掌控：
+
+- **纯本地离线存储**：全部账户、分类、账单与预算均存储在设备本地 Room SQLite 数据库，无后台云账号绑定、无广告、无第三方埋点与统计 SDK。
+- **默认零联网**：除你**主动**配置 WebDAV 云同步，或**主动**点击检查更新 / 开启「启动时自动检查更新」外，应用不会发起任何网络请求；关闭「启动时自动检查更新」后即完全零联网。
+- **凭据硬件级加密**：WebDAV 应用专用密码经 **Android Keystore AES-256-GCM** 加密存储；本地诊断日志自动脱敏所有凭据、授权头与账单敏感文本。
+- **微信 / 支付宝账单纯本地解析**：官方 `.xlsx` / `.csv` 账单文件 100% 在设备离线解析，绝不上传任何服务器。
+- **全局隐私遮罩**：首页一键切换「隐私隐藏眼」，即时同步遮罩账单列表、预算余额、长按快捷弹窗、统计图表与明细、资产卡包与历史导入记录，杜绝切页短暂闪现。
+- **不可破坏的数据防线**：所有本地与云端恢复均强制执行「恢复前对比预览 → 异常/重复 ID/损坏转账拦截 → 临时文件 `fsync` 原子安全快照（失败即中止）→ 事务落库笔数核对」，并在设置页常驻「回滚上次恢复前安全快照」入口。
+
+---
+
+## 核心功能一览
+
+| 模块 | 亮点特性 |
+| :--- | :--- |
+| **原生澎湃质感与 Monet 工作室** | 以 `Miuix 0.9.4` 为唯一设计底座，支持跟随系统 / 浅色 / 深色（AMOLED 纯黑）与完整 Monet 动态配色（9 种色彩风格、OkHsv 自定义强调色、实时缩略预览）；采用 `miuix-nav` 原生预测性返回与独立双通道触感开关。 |
+| **真·液态玻璃分体悬浮底栏** | 基于 `Kyant0/AndroidLiquidGlass` 打造 4-Tab 折射胶囊 + 同源圆形 `+` 按钮，支持整栏拖拽、甩手惯性、左右对称果冻回弹；Android 13+ 完整 AGSL 透镜折射，Android 8–12 自动分级优雅降级。 |
+| **记账、计算器与口语极速批量记账** | 单点 `+` 打开内置金融计算器精准记账（支持 `28.5+12` 边算边记）；**长按 `+`** 唤起离线口语批量解析，一句话连续记多笔，支持中文数字与万/千单位、跨日与省月日期继承、量词过滤、整单实付按比例分摊、15 家银行匹配与 `dreamledger://add` DeepLink。 |
+| **微信 / 支付宝离线账单导入** | 零重型依赖纯 Kotlin 解析微信 `.xlsx`（2025.07+ 新格式）/ `.csv` 与支付宝新旧 `.csv`（UTF-8 / GB18030 自动探测）；交易单号去重、中性流转过滤、部分退款冲减、商户规则学习、默认保护历史资产余额与一键整批撤销。 |
+| **资产循环翻卡堆 & Vico 3 统计** | 资产页支持原创「循环弧线翻卡堆 ↔ 分组列表」双视图与自由卡面调色；统计页提供按月折线面积图、按年柱状图与分类环形占比。 |
+| **WebDAV 云同步 & 应用内安全更新** | 基于 OkHttp 5 实现标准 RFC 4918 WebDAV（支持坚果云、InfiniCLOUD、Nextcloud / NAS 与自动递归建目录）；内置 GitHub Releases 检查更新（支持 `ETag` 304 与 `releases.atom` 限流兜底）、稳定/测试通道切换与 **Fail-Closed APK SHA-256 强校验直装**。 |
+| **120Hz / 144Hz 高刷优先** | 启动自动匹配最高物理刷新率 `Display.Mode`；核心动画与手势在 `graphicsLayer` 零重组执行；内置可选实时 FPS / P95 帧耗时浮标与脱敏诊断日志。 |
+
+---
+
+## 下载与无缝升级说明
+
+1. 前往 **[GitHub Releases](https://github.com/mengkuikun/DreamLedger/releases)** 下载最新版 `DreamLedger-v*-release.apk`（约 `2.4 MB`，经 R8 Full Mode 深度优化）。
+2. 所有正式与公测 Release 均由 GitHub Actions 自动使用同一套永久发布证书签名，并通过 `apksigner` 强制校验指纹一致，**支持直接覆盖升级，保留全部本地账本数据**：
+   - **正式签名证书 SHA-256**：`5F:CB:4B:09:A5:01:25:7F:A7:89:67:76:6F:B7:AC:47:77:70:DA:9D:23:80:39:E6:D8:87:6B:95:55:6B:2F:23`
+3. 安装后可在 App 内「设置 → 关于夢账」手动检查更新，或按需开启「接收测试版更新（Beta / RC）」。
+
+---
 
 ## 技术栈
 
-| 分类 | 选用库 |
+| 分类 | 选用库与工具 |
 | :--- | :--- |
 | 语言与 UI | Kotlin `2.4.21` · Jetpack Compose（BOM `2026.12.00`） |
-| 设计系统 | `top.yukonga.miuix.kmp:miuix-{ui,preference,squircle,nav}-android:0.9.4` |
-| 液态玻璃 & 平滑圆角 | `io.github.kyant0:backdrop-android:2.0.2` · `io.github.kyant0:shapes-android:1.2.1` |
+| 设计系统与导航 | `top.yukonga.miuix.kmp:miuix-{ui,preference,squircle,nav}-android:0.9.4` |
+| 液态玻璃 & 圆角 | `io.github.kyant0:backdrop-android:2.0.2` · `io.github.kyant0:shapes-android:1.2.1` |
 | 图标与图表 | `com.composables:icons-lucide-android:2.2.1` · `com.patrykandpatrick.vico:compose:3.4.0` |
 | 网络与安全 | `com.squareup.okhttp3:okhttp:5.5.1` · Android Keystore AES-256-GCM |
 | 持久化与注入 | AndroidX Room `2.8.5`（Schema v3 无损迁移） · DataStore `1.3.0` · Hilt `2.61` · `kotlinx.serialization` |
-| 构建与发布 | AGP `9.5.3` · Gradle `9.6.0` · KSP2 `2.3.16` · ProfileInstaller `1.4.1` · R8 Full Mode · GitHub Actions CI/Release |
+| 构建与发布 | AGP `9.5.3` · Gradle `9.6.0` · KSP2 `2.3.16` · ProfileInstaller `1.4.1` · R8 Full Mode · GitHub Actions |
 
-## 构建与测试
+---
 
-要求：JDK 21+，Android SDK（`compileSdk 37.2`，`minSdk 26`，`targetSdk 36`）。
+## 从源码构建与测试
+
+环境要求：**JDK 21+**，Android SDK（`compileSdk 37.2`，`minSdk 26`，`targetSdk 36`）。
 
 ```bash
-# 运行全部 JVM 单元测试与端到端仿真（22 个测试套件共 80 项）
-./gradlew testDebugUnitTest
+# 运行全部 JVM 单元测试与端到端回归测试
+./gradlew testDebugUnitTest --console=plain
 
 # 运行 Android Lint 静态检查
-./gradlew lintDebug
+./gradlew lintDebug --console=plain
 
 # 构建 Debug APK
-./gradlew assembleDebug
+./gradlew assembleDebug --console=plain
 
-# 构建 Release R8 优化 APK（推荐用于真机高刷实测，体积约 2.4 MB）
-./gradlew assembleRelease
+# 构建 Release R8 优化 APK（未配置签名环境变量时自动回退本地 debug 签名）
+./gradlew assembleRelease --console=plain
 ```
 
-## 开源协议
+> 如需本地启用正式签名，可通过环境变量配置 `SIGNING_KEYSTORE_PATH`、`SIGNING_KEYSTORE_PASSWORD`、`SIGNING_KEY_ALIAS`、`SIGNING_KEY_PASSWORD`（严禁将密钥文件提交入库）。
+
+---
+
+## 开源协议与文档
 
 本项目基于 **[Apache License 2.0](LICENSE)** 开源协议发布。
 
-> 变更记录请见 [`CHANGELOG.md`](CHANGELOG.md)；AI Agent 协作与防坑规范请见 [`AGENTS.md`](AGENTS.md) 及 [`docs/agent/`](docs/agent/) 按需专题文档。
+- 版本变更记录：[`CHANGELOG.md`](CHANGELOG.md)
+- AI Agent 协作与工程红线规范：[`AGENTS.md`](AGENTS.md) · [`docs/agent/`](docs/agent/)

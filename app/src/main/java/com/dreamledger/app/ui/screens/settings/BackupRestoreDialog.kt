@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -64,7 +65,8 @@ internal fun formatBackupDateTime(millis: Long): String {
 fun BackupRestoreConfirmDialog(
     state: BackupRestoreUiState,
     onDismiss: () -> Unit,
-    onConfirmRestore: (allowEmptyTransactions: Boolean) -> Unit
+    onConfirmRestore: (allowEmptyTransactions: Boolean) -> Unit,
+    onDeleteSafetySnapshot: (() -> Unit)? = null
 ) {
     val preview = state.preview
     val show = preview != null || state.errorMessage != null
@@ -207,6 +209,33 @@ fun BackupRestoreConfirmDialog(
                         tint = dreamColors.expense,
                         background = dreamColors.expense.copy(alpha = 0.10f)
                     )
+                }
+
+                if (preview?.isSafetySnapshot == true && onDeleteSafetySnapshot != null && !state.isRestoring) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedRectangle(12.dp))
+                            .background(dreamColors.expense.copy(alpha = 0.08f))
+                            .clickable(onClick = onDeleteSafetySnapshot)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            painter = painterResource(LucideR.drawable.lucide_ic_trash_2),
+                            contentDescription = null,
+                            tint = dreamColors.expense,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "删除此安全快照（不再显示回滚入口）",
+                            color = dreamColors.expense,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             }
 

@@ -185,4 +185,31 @@ class AppUpdateParserTest {
         assertEquals("DreamLedger-v1.0.0-beta.3-release.apk", selected.apkFileName)
         assertEquals(sampleApkSha, selected.expectedSha256)
     }
+
+    @Test
+    fun failClosedSha256VerificationRejectsMissingOrMismatchedDigest() {
+        // Exact match (case-insensitive) passes
+        AppUpdateParser.requireVerifiedSha256(sampleApkSha.uppercase(), sampleApkSha)
+
+        // Missing or blank expected digest MUST throw SecurityException (never allow unverified install)
+        for (badExpected in listOf(null, "", "   ", "not-a-sha256")) {
+            var threw = false
+            try {
+                AppUpdateParser.requireVerifiedSha256(sampleApkSha, badExpected)
+            } catch (_: SecurityException) {
+                threw = true
+            }
+            assertTrue("Expected SecurityException for missing/invalid expected SHA: $badExpected", threw)
+        }
+
+        // Digest mismatch MUST throw SecurityException
+        val tampered = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        var mismatchThrew = false
+        try {
+            AppUpdateParser.requireVerifiedSha256(tampered, sampleApkSha)
+        } catch (_: SecurityException) {
+            mismatchThrew = true
+        }
+        assertTrue("Expected SecurityException for SHA-256 mismatch", mismatchThrew)
+    }
 }

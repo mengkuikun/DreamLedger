@@ -440,7 +440,7 @@ fun SettingsScreen(
                                 color = MiuixTheme.colorScheme.dividerLine
                             )
                             ArrowPreference(
-                                title = "回滚上次恢复前安全快照",
+                                title = "回滚最近安全快照",
                                 summary = "保存于 ${formatBackupDateTime(snapshotMeta.savedAtMs)} · ${snapshotMeta.accountCount} 账户 / ${snapshotMeta.transactionCount} 笔流水",
                                 startAction = {
                                     SettingsLeadingIcon(
@@ -634,7 +634,8 @@ fun SettingsScreen(
         onDismiss = viewModel::dismissBackupRestoreDialog,
         onConfirmRestore = { allowEmpty ->
             viewModel.confirmBackupRestore(allowEmptyTransactions = allowEmpty)
-        }
+        },
+        onDeleteSafetySnapshot = viewModel::deleteSafetySnapshot
     )
 
     ExternalBillImportDialog(

@@ -36,9 +36,41 @@ object ChangelogRegistry {
 
     val releases: List<ChangelogRelease> = listOf(
         ChangelogRelease(
+            version = "v1.0.0-beta.4",
+            date = "2026-12-28",
+            badge = "当前版本",
+            summary = "口语整单实付与省月日期修复、备份重复 ID/异常转账拦截、导入历史隐私遮罩、应用内更新 SHA-256 强校验闭环与开源文档完善。",
+            items = listOf(
+                ChangelogItem(
+                    ChangelogChangeType.FIXED,
+                    "修复口语记账多笔合计后接整单实付算错金额的问题（如「咖啡15元，蛋糕20元，合计35元，微信实付30元」现精确按比例分摊至 30.00 元并提示可微调，不再误算为 45 元）。"
+                ),
+                ChangelogItem(
+                    ChangelogChangeType.FIXED,
+                    "修复口语记账上文月份明确时的省月日期继承（如「12月25日午餐20，26日晚餐30」分别准确记入 25 日与 26 日，支持「日 / 号」）。"
+                ),
+                ChangelogItem(
+                    ChangelogChangeType.FIXED,
+                    "加固备份恢复校验：提前拦截重复流水/账户/分类 ID 及异常转账（缺目标账户或转出转入相同），并在事务内回查实际落库笔数，杜绝静默覆盖少记。"
+                ),
+                ChangelogItem(
+                    ChangelogChangeType.IMPROVED,
+                    "清空有流水的账本前自动留存安全快照防误清（空账本再清空不覆盖旧快照），并在「回滚最近安全快照」弹窗新增「删除此安全快照」入口。"
+                ),
+                ChangelogItem(
+                    ChangelogChangeType.IMPROVED,
+                    "补齐账单导入历史批次记录的全局隐私遮罩；待导入核对预览默认保持金额可见便于核对，并在汇总栏新增独立小眼睛开关支持一键临时遮罩。"
+                ),
+                ChangelogItem(
+                    ChangelogChangeType.FIXED,
+                    "加固应用内更新 SHA-256 强校验：无法获取官方预期摘要时自动中止安装并提示重试或前往发布页，缓存复用与安装授权引导均严格验证已通过校验。"
+                )
+            )
+        ),
+        ChangelogRelease(
             version = "v1.0.0-beta.3",
             date = "2026-12-27",
-            badge = "当前版本",
+            badge = "预发行版",
             summary = "账务余额一致性与备份恢复安全加固、口语记账通用解析升级、全局隐私遮罩闭环、App 内检查更新直装与 CI 正式签名强保护。",
             items = listOf(
                 ChangelogItem(

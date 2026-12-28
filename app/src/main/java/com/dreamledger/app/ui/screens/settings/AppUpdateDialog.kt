@@ -432,8 +432,8 @@ private fun UpdateReleaseContent(
         }
     }
 
-    // Unknown sources permission guidance (Android 8+)
-    if (state.needsInstallPermissionHint) {
+    // Unknown sources permission guidance (Android 8+) — only shown after strict SHA-256 verification passed
+    if (state.needsInstallPermissionHint && state.downloadedSha256Verified) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -450,7 +450,7 @@ private fun UpdateReleaseContent(
                 fontWeight = FontWeight.SemiBold
             )
             Text(
-                text = "安装包已下载并通过校验。请在系统设置中允许夢账安装应用，返回后点击「立即安装」即可直接完成升级，无需重复下载。",
+                text = "安装包已下载并通过 SHA-256 校验。请在系统设置中允许夢账安装应用，返回后点击「立即安装」即可直接完成升级，无需重复下载。",
                 color = MiuixTheme.colorScheme.onSurface,
                 fontSize = 12.sp,
                 lineHeight = 18.sp

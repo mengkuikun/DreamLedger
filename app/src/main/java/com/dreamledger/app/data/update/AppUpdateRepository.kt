@@ -257,6 +257,22 @@ object AppUpdateParser {
         return null
     }
 
+    /**
+     * Fail-closed SHA-256 verification: rejects both missing expected digests and digest mismatches.
+     */
+    fun requireVerifiedSha256(actualSha256: String, expectedSha256: String?) {
+        val normalizedExpected = expectedSha256?.trim().orEmpty()
+        if (normalizedExpected.length != 64 || !SHA256_LINE_REGEX.matches(normalizedExpected)) {
+            throw SecurityException(
+                "无法获取该版本的官方 SHA-256 校验摘要，为确保安全已拦截自动安装。请点击重试，或前往 GitHub Releases 页面核对下载。"
+            )
+        }
+        val normalizedActual = actualSha256.trim()
+        if (!normalizedActual.equals(normalizedExpected, ignoreCase = true)) {
+            throw SecurityException("安装包 SHA-256 校验失败，文件可能已损坏或不完整，已自动拦截安装。")
+        }
+    }
+
     fun formatFileSize(bytes: Long): String {
         if (bytes <= 0L) return "未知大小"
         val kb = bytes / 1024.0
@@ -507,12 +523,19 @@ class AppUpdateRepository @Inject constructor(
         val tempFile = File(updatesDir, "$fileName.part")
 
         try {
-            // Ensure expected SHA-256 is fetched before finishing verification if asset URL exists
+            // Fail-closed: expected SHA-256 is mandatory before allowing in-app installation.
             val expectedSha = release.expectedSha256?.takeIf { it.isNotBlank() }
                 ?: release.sha256AssetUrl?.let { fetchSha256FromAsset(it, release.apkFileName) }
+            if (expectedSha.isNullOrBlank()) {
+                if (tempFile.exists()) runCatching { tempFile.delete() }
+                DreamLogger.w("Update", "Aborted in-app APK install: expected SHA-256 digest unavailable for ${release.tagName}")
+                throw SecurityException(
+                    "无法获取该版本的官方 SHA-256 校验摘要，为确保安全已拦截自动安装。请点击重试，或前往 GitHub Releases 页面核对下载。"
+                )
+            }
 
             // Reuse already downloaded valid APK if present and matching expected SHA-256
-            if (targetFile.isFile && targetFile.length() > 0L && !expectedSha.isNullOrBlank()) {
+            if (targetFile.isFile && targetFile.length() > 0L) {
                 onProgress(
                     ApkDownloadProgress(
                         downloadedBytes = targetFile.length(),
@@ -530,6 +553,8 @@ class AppUpdateRepository @Inject constructor(
                             sha256Verified = true
                         )
                     )
+                } else {
+                    runCatching { targetFile.delete() }
                 }
             }
 
@@ -595,18 +620,15 @@ class AppUpdateRepository @Inject constructor(
                 )
 
                 val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-                val verified = if (!expectedSha.isNullOrBlank()) {
-                    if (!actualSha.equals(expectedSha, ignoreCase = true)) {
-                        tempFile.delete()
-                        DreamLogger.e(
-                            "Update",
-                            "APK SHA-256 mismatch! expected=$expectedSha actual=$actualSha"
-                        )
-                        throw SecurityException("安装包 SHA-256 校验失败，文件可能已损坏或不完整，已自动拦截安装。")
-                    }
-                    true
-                } else {
-                    false
+                try {
+                    AppUpdateParser.requireVerifiedSha256(actualSha, expectedSha)
+                } catch (sec: SecurityException) {
+                    tempFile.delete()
+                    DreamLogger.e(
+                        "Update",
+                        "APK SHA-256 verification failed! expected=$expectedSha actual=$actualSha"
+                    )
+                    throw sec
                 }
 
                 // Clean up older cached APKs and move verified temp file into place
@@ -623,7 +645,7 @@ class AppUpdateRepository @Inject constructor(
 
                 DreamLogger.i(
                     "Update",
-                    "Downloaded APK ${targetFile.name} ($downloaded bytes, sha256Verified=$verified)",
+                    "Downloaded and SHA-256 verified APK ${targetFile.name} ($downloaded bytes)",
                     alwaysRecord = true
                 )
 
@@ -631,7 +653,7 @@ class AppUpdateRepository @Inject constructor(
                     ApkDownloadOutcome(
                         apkFile = targetFile,
                         actualSha256 = actualSha,
-                        sha256Verified = verified
+                        sha256Verified = true
                     )
                 )
             }

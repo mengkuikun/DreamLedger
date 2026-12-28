@@ -1,0 +1,31 @@
+name: 功能建议（Feature Request）
+description: 提出新功能想法、交互优化或口语/账单解析规则增强建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢为夢账提出建议！请尽量结合你的真实记账场景描述需求（注意不要贴出真实个人账单或隐私凭据）。
+
+  - type: textarea
+    id: motivation
+    attributes:
+      label: 使用场景与痛点
+      description: 你在日常记账时遇到了什么不便，希望通过什么能力来解决？
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案或交互设想
+      description: 如果你有具体的界面或交互想法，欢迎补充说明。
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 补充信息（可选）
+      description: 参考范例、虚构测试口语句式等。

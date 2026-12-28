@@ -152,4 +152,93 @@ class BackupSafetyValidationTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun blocksDuplicateTransactionIdsToPreventSilentSqliteOverwrite() {
+        val duplicateTxPayload = BackupPayload(
+            schemaVersion = 2,
+            exportedAt = 1_766_000_000_000L,
+            accounts = listOf(sampleAccount(1L)),
+            categories = listOf(sampleCategory(1L)),
+            transactions = listOf(
+                BackupTransaction(id = 7L, type = "EXPENSE", amountCents = 500L, categoryId = 1L, accountId = 1L, occurredAt = 1_766_000_000_000L),
+                BackupTransaction(id = 7L, type = "EXPENSE", amountCents = 900L, categoryId = 1L, accountId = 1L, occurredAt = 1_766_000_010_000L)
+            )
+        )
+        val preview = BackupValidator.inspectForRestore(
+            rawJson = BackupSerializer.encode(duplicateTxPayload),
+            sourceLabel = "dup_id.json",
+            currentSummary = currentNonEmpty
+        )
+        assertFalse(preview.canProceed)
+        assertNotNull(preview.blockingReason)
+        assertTrue(preview.blockingReason!!.contains("#7"))
+    }
+
+    @Test
+    fun blocksInvalidTransfersAndUnknownTransactionTypesWhileAllowingValidTransfers() {
+        val acc1 = sampleAccount(1L)
+        val acc2 = sampleAccount(2L).copy(name = "支付宝")
+
+        // Missing targetAccountId
+        val missingTarget = BackupPayload(
+            schemaVersion = 2,
+            exportedAt = 1_766_000_000_000L,
+            accounts = listOf(acc1, acc2),
+            categories = listOf(sampleCategory(1L)),
+            transactions = listOf(
+                BackupTransaction(id = 10L, type = "TRANSFER", amountCents = 10_000L, accountId = 1L, targetAccountId = null, occurredAt = 1_766_000_000_000L)
+            )
+        )
+        val missingTargetPreview = BackupValidator.inspectForRestore(
+            rawJson = BackupSerializer.encode(missingTarget),
+            sourceLabel = "bad_transfer_null.json",
+            currentSummary = currentNonEmpty
+        )
+        assertFalse(missingTargetPreview.canProceed)
+        assertNotNull(missingTargetPreview.blockingReason)
+
+        // Same source and target accountId
+        val selfTransfer = missingTarget.copy(
+            transactions = listOf(
+                BackupTransaction(id = 11L, type = "TRANSFER", amountCents = 10_000L, accountId = 1L, targetAccountId = 1L, occurredAt = 1_766_000_000_000L)
+            )
+        )
+        val selfTransferPreview = BackupValidator.inspectForRestore(
+            rawJson = BackupSerializer.encode(selfTransfer),
+            sourceLabel = "bad_transfer_self.json",
+            currentSummary = currentNonEmpty
+        )
+        assertFalse(selfTransferPreview.canProceed)
+        assertNotNull(selfTransferPreview.blockingReason)
+
+        // Unknown transaction type
+        val unknownType = missingTarget.copy(
+            transactions = listOf(
+                BackupTransaction(id = 12L, type = "BOGUS", amountCents = 1000L, accountId = 1L, occurredAt = 1_766_000_000_000L)
+            )
+        )
+        val unknownTypePreview = BackupValidator.inspectForRestore(
+            rawJson = BackupSerializer.encode(unknownType),
+            sourceLabel = "bad_type.json",
+            currentSummary = currentNonEmpty
+        )
+        assertFalse(unknownTypePreview.canProceed)
+        assertNotNull(unknownTypePreview.blockingReason)
+
+        // Valid transfer passes cleanly
+        val validTransfer = missingTarget.copy(
+            transactions = listOf(
+                BackupTransaction(id = 13L, type = "TRANSFER", amountCents = 10_000L, accountId = 1L, targetAccountId = 2L, occurredAt = 1_766_000_000_000L)
+            )
+        )
+        val validPreview = BackupValidator.inspectForRestore(
+            rawJson = BackupSerializer.encode(validTransfer),
+            sourceLabel = "valid_transfer.json",
+            currentSummary = currentNonEmpty
+        )
+        assertTrue(validPreview.canProceed)
+        assertNull(validPreview.blockingReason)
+        assertEquals(1, validPreview.backupSummary.transactionCount)
+    }
 }

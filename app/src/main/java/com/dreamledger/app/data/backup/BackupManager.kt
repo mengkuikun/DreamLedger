@@ -11,6 +11,7 @@ import com.dreamledger.app.data.local.entity.ImportBatchEntity
 import com.dreamledger.app.data.local.entity.MerchantRuleEntity
 import com.dreamledger.app.data.local.entity.TransactionEntity
 import com.dreamledger.app.data.preferences.UserPreferencesRepository
+import com.dreamledger.app.domain.model.TransactionType
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -173,10 +174,30 @@ object BackupValidator {
         val merchantRules: List<MerchantRuleEntity>,
         val skippedTransactionCount: Int,
         val skippedMerchantRuleCount: Int,
-        val latestOccurredAt: Long?
+        val latestOccurredAt: Long?,
+        val duplicateAccountIds: List<Long> = emptyList(),
+        val duplicateCategoryIds: List<Long> = emptyList(),
+        val duplicateTransactionIds: List<Long> = emptyList(),
+        val invalidTransferCount: Int = 0,
+        val invalidTypeCount: Int = 0
     )
 
+    private fun findDuplicateNonZeroIds(ids: Sequence<Long>): List<Long> {
+        val seen = HashSet<Long>()
+        val duplicates = LinkedHashSet<Long>()
+        for (id in ids) {
+            if (id != 0L && !seen.add(id)) {
+                duplicates.add(id)
+            }
+        }
+        return duplicates.toList()
+    }
+
     fun validateAndNormalize(payload: BackupPayload): ValidatedBackup {
+        val duplicateAccountIds = findDuplicateNonZeroIds(payload.accounts.asSequence().map { it.id })
+        val duplicateCategoryIds = findDuplicateNonZeroIds(payload.categories.asSequence().map { it.id })
+        val duplicateTransactionIds = findDuplicateNonZeroIds(payload.transactions.asSequence().map { it.id })
+
         val uniqueAccounts = payload.accounts.distinctBy { it.id }
         val uniqueCategories = payload.categories.distinctBy { it.id }
         val validAccountIds = uniqueAccounts.map { it.id }.toSet()
@@ -210,25 +231,50 @@ object BackupValidator {
 
         val seenExternalKeys = HashSet<String>()
         var skippedTransactions = 0
+        var invalidTransferCount = 0
+        var invalidTypeCount = 0
         val transactions = ArrayList<TransactionEntity>(payload.transactions.size)
         for (tx in payload.transactions) {
-            val validRefs = tx.accountId in validAccountIds &&
-                (tx.targetAccountId == null || tx.targetAccountId in validAccountIds) &&
-                tx.amountCents > 0L
-            if (!validRefs) {
+            val parsedType = runCatching { TransactionType.valueOf(tx.type) }.getOrNull()
+            if (parsedType == null) {
+                invalidTypeCount++
                 skippedTransactions++
                 continue
+            }
+            if (parsedType == TransactionType.TRANSFER) {
+                val validTransfer = tx.accountId in validAccountIds &&
+                    tx.targetAccountId != null &&
+                    tx.targetAccountId in validAccountIds &&
+                    tx.targetAccountId != tx.accountId &&
+                    tx.amountCents > 0L
+                if (!validTransfer) {
+                    invalidTransferCount++
+                    skippedTransactions++
+                    continue
+                }
+            } else {
+                val validRefs = tx.accountId in validAccountIds &&
+                    (tx.targetAccountId == null || tx.targetAccountId in validAccountIds) &&
+                    tx.amountCents > 0L
+                if (!validRefs) {
+                    skippedTransactions++
+                    continue
+                }
             }
             val safeExternalKey = tx.externalTxKey
                 ?.takeIf { it.isNotBlank() && seenExternalKeys.add(it) }
             transactions.add(
                 TransactionEntity(
                     id = tx.id,
-                    type = tx.type,
+                    type = parsedType.name,
                     amountCents = tx.amountCents,
-                    categoryId = tx.categoryId?.takeIf { it in validCategoryIds },
+                    categoryId = if (parsedType == TransactionType.TRANSFER) {
+                        null
+                    } else {
+                        tx.categoryId?.takeIf { it in validCategoryIds }
+                    },
                     accountId = tx.accountId,
-                    targetAccountId = tx.targetAccountId,
+                    targetAccountId = if (parsedType == TransactionType.TRANSFER) tx.targetAccountId else null,
                     note = tx.note,
                     occurredAt = tx.occurredAt,
                     createdAt = tx.createdAt,
@@ -286,7 +332,12 @@ object BackupValidator {
             merchantRules = merchantRules,
             skippedTransactionCount = skippedTransactions,
             skippedMerchantRuleCount = skippedRules,
-            latestOccurredAt = transactions.maxOfOrNull { it.occurredAt }
+            latestOccurredAt = transactions.maxOfOrNull { it.occurredAt },
+            duplicateAccountIds = duplicateAccountIds,
+            duplicateCategoryIds = duplicateCategoryIds,
+            duplicateTransactionIds = duplicateTransactionIds,
+            invalidTransferCount = invalidTransferCount,
+            invalidTypeCount = invalidTypeCount
         )
     }
 
@@ -300,8 +351,18 @@ object BackupValidator {
         val validated = validateAndNormalize(payload)
 
         val blockingReason = when {
+            validated.duplicateAccountIds.isNotEmpty() ->
+                "该备份存在重复的账户 ID（${formatIdPreview(validated.duplicateAccountIds)}），继续恢复可能导致账户数据覆盖冲突，已自动拦截以保护原账本。"
+            validated.duplicateCategoryIds.isNotEmpty() ->
+                "该备份存在重复的分类 ID（${formatIdPreview(validated.duplicateCategoryIds)}），继续恢复可能导致分类冲突，已自动拦截以保护原账本。"
+            validated.duplicateTransactionIds.isNotEmpty() ->
+                "该备份存在重复的流水 ID（${formatIdPreview(validated.duplicateTransactionIds)}），直接写入会导致旧记录被静默覆盖少记，已自动拦截以保护原账本。"
             validated.accounts.isEmpty() || validated.categories.isEmpty() ->
                 "该备份缺少有效账户或分类（账户 ${validated.accounts.size} 个、分类 ${validated.categories.size} 个），继续恢复会导致账本无法使用，已自动拦截。"
+            validated.invalidTypeCount > 0 ->
+                "该备份包含 ${validated.invalidTypeCount} 笔无法识别类型的异常流水，已自动拦截以保护原账本。"
+            validated.invalidTransferCount > 0 ->
+                "该备份包含 ${validated.invalidTransferCount} 笔异常转账记录（缺少转入账户、引用了不存在的账户或转出/转入账户相同），已自动拦截以保护原账本。"
             payload.transactions.isNotEmpty() && validated.transactions.isEmpty() ->
                 "该备份中的 ${payload.transactions.size} 笔流水均引用了不存在的账户或金额无效，数据不完整，已自动拦截。"
             else -> null
@@ -330,6 +391,11 @@ object BackupValidator {
             requiresEmptyLedgerConfirm = requiresEmptyConfirm,
             isSafetySnapshot = isSafetySnapshot
         )
+    }
+
+    private fun formatIdPreview(ids: List<Long>): String {
+        val shown = ids.take(5).joinToString(", ") { "#$it" }
+        return if (ids.size > 5) "$shown 等 ${ids.size} 项" else shown
     }
 
     /**
@@ -434,7 +500,7 @@ class BackupManager @Inject constructor(
         val raw = file.readText(Charsets.UTF_8)
         inspectBackup(
             rawJson = raw,
-            sourceLabel = "恢复前自动安全快照",
+            sourceLabel = "最近自动安全快照",
             isSafetySnapshot = true
         )
     }
@@ -444,9 +510,18 @@ class BackupManager @Inject constructor(
         BackupValidator.writeSnapshotAtomicallyOrThrow(safetySnapshotFile, currentJson)
         DreamLogger.i(
             "Backup",
-            "Created pre-restore safety snapshot (${safetySnapshotFile.length()} bytes)",
+            "Created safety snapshot (${safetySnapshotFile.length()} bytes)",
             alwaysRecord = true
         )
+    }
+
+    suspend fun deleteSafetySnapshot(): Boolean = withContext(Dispatchers.IO) {
+        val file = safetySnapshotFile
+        val deleted = !file.exists() || file.delete()
+        if (deleted) {
+            DreamLogger.i("Backup", "Deleted local safety snapshot", alwaysRecord = true)
+        }
+        deleted
     }
 
     suspend fun exportToJson(): String = withContext(Dispatchers.IO) {
@@ -564,7 +639,7 @@ class BackupManager @Inject constructor(
         val payload = BackupSerializer.decode(rawJson)
         val validated = BackupValidator.validateAndNormalize(payload)
 
-        database.withTransaction {
+        val persistedTransactionCount = database.withTransaction {
             database.transactionDao().deleteAll()
             database.importBatchDao().deleteAll()
             database.merchantRuleDao().deleteAll()
@@ -582,6 +657,14 @@ class BackupManager @Inject constructor(
             if (validated.merchantRules.isNotEmpty()) {
                 database.merchantRuleDao().upsertAll(validated.merchantRules)
             }
+
+            val actualCount = database.transactionDao().getAll().size
+            if (actualCount != validated.transactions.size) {
+                throw IllegalStateException(
+                    "恢复后实际落库流水笔数（$actualCount）与预期（${validated.transactions.size}）不一致，已回滚以保护原账本。"
+                )
+            }
+            actualCount
         }
 
         payload.settings?.let { restored ->
@@ -591,7 +674,7 @@ class BackupManager @Inject constructor(
             }
         }
 
-        validated.transactions.size
+        persistedTransactionCount
     }
 
     companion object {
