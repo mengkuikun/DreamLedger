@@ -8,12 +8,20 @@ on:
     branches: ["main"]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 permissions:
   contents: read
 
+env:
+  CI_GRADLE_JVMARGS: "-Xmx4g -Dfile.encoding=UTF-8"
+
 jobs:
   ci:
-    name: Unit Tests & Debug Build
+    name: Unit Tests, Lint & Debug Build
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -31,11 +39,8 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Run JVM unit tests
-        run: ./gradlew testDebugUnitTest --console=plain
-
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug --console=plain
+      - name: Run unit tests, Lint, and assemble Debug APK
+        run: ./gradlew testDebugUnitTest lintDebug assembleDebug --console=plain -Dorg.gradle.jvmargs="${CI_GRADLE_JVMARGS}"
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
@@ -45,9 +50,8 @@ jobs:
           retention-days: 7
 
   release:
-    name: Build & Publish Tag Release APK
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: ci
+    name: Verify, Build & Publish Tag Release APK
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -67,39 +71,55 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Decode Release Keystore (if GitHub Secrets are configured)
+      - name: Run unit tests and Lint gate
+        run: ./gradlew testDebugUnitTest lintDebug --console=plain -Dorg.gradle.jvmargs="${CI_GRADLE_JVMARGS}"
+
+      - name: Decode Release Keystore (mandatory for tag releases)
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 || secrets.SIGNING_KEYSTORE_BASE64 }}
           STORE_PASS: ${{ secrets.KEYSTORE_PASSWORD || secrets.SIGNING_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.SIGNING_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.KEY_PASSWORD || secrets.SIGNING_KEY_PASSWORD }}
         run: |
-          if [[ -n "${KEYSTORE_B64}" && -n "${STORE_PASS}" && -n "${KEY_ALIAS}" && -n "${KEY_PASS}" ]]; then
-            KEYSTORE_PATH="${RUNNER_TEMP}/dreamledger-release.jks"
-            printf '%s' "${KEYSTORE_B64}" | tr -d '\r\n ' | base64 --decode > "${KEYSTORE_PATH}"
-            echo "SIGNING_KEYSTORE_PATH=${KEYSTORE_PATH}" >> "${GITHUB_ENV}"
-            echo "SIGNING_LABEL=正式永久签名（支持后续无缝覆盖升级）" >> "${GITHUB_ENV}"
-            echo "Release keystore decoded successfully."
-          else
-            echo "SIGNING_LABEL=临时测试签名（未配置 GitHub Secrets；正式版切换永久签名时需先备份后卸载重装）" >> "${GITHUB_ENV}"
-            echo "::warning::Release signing secrets not fully configured; falling back to debug keystore."
+          set -euo pipefail
+          missing=()
+          [[ -z "${KEYSTORE_B64}" ]] && missing+=("KEYSTORE_BASE64")
+          [[ -z "${STORE_PASS}" ]] && missing+=("KEYSTORE_PASSWORD")
+          [[ -z "${KEY_ALIAS}" ]] && missing+=("KEY_ALIAS")
+          [[ -z "${KEY_PASS}" ]] && missing+=("KEY_PASSWORD")
+          if (( ${#missing[@]} > 0 )); then
+            echo "::error::Tag release aborted: missing required signing GitHub Secrets: ${missing[*]}"
+            exit 1
           fi
 
-      - name: Build Release R8 APK
+          KEYSTORE_PATH="${RUNNER_TEMP}/dreamledger-release.jks"
+          printf '%s' "${KEYSTORE_B64}" | tr -d '\r\n ' | base64 --decode > "${KEYSTORE_PATH}"
+          if [[ ! -s "${KEYSTORE_PATH}" ]]; then
+            echo "::error::Decoded release keystore is empty; aborting release."
+            exit 1
+          fi
+          echo "SIGNING_KEYSTORE_PATH=${KEYSTORE_PATH}" >> "${GITHUB_ENV}"
+          echo "SIGNING_LABEL=正式永久签名（已通过 apksigner 验签与证书 SHA-256 强校验，支持无缝覆盖升级）" >> "${GITHUB_ENV}"
+          echo "Release keystore decoded successfully."
+
+      - name: Build Release R8 APK (strict release signing, reusing warm Gradle daemon)
         env:
+          REQUIRE_RELEASE_SIGNING: "true"
           SIGNING_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || secrets.SIGNING_KEYSTORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.SIGNING_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --console=plain
+        run: ./gradlew assembleRelease --console=plain -Dorg.gradle.jvmargs="${CI_GRADLE_JVMARGS}"
 
       - name: Clean up decoded Release Keystore
         if: always()
         run: rm -f "${RUNNER_TEMP}/dreamledger-release.jks"
 
-      - name: Prepare versioned APK, SHA-256 checksum, and signing cert fingerprint
+      - name: Prepare versioned APK, SHA-256 checksum, and enforce signing cert SHA-256 match
         env:
           TAG_NAME: ${{ github.ref_name }}
+          EXPECTED_CERT_SHA256: ${{ vars.EXPECTED_SIGNING_CERT_SHA256 || '5F:CB:4B:09:A5:01:25:7F:A7:89:67:76:6F:B7:AC:47:77:70:DA:9D:23:80:39:E6:D8:87:6B:95:55:6B:2F:23' }}
         run: |
+          set -euo pipefail
           mkdir -p release_assets
           APK_NAME="DreamLedger-${TAG_NAME}-release.apk"
           APK_PATH="release_assets/${APK_NAME}"
@@ -109,31 +129,59 @@ jobs:
           cat release_assets/SHA256SUMS.txt
 
           APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [[ -n "${APKSIGNER}" ]]; then
-            CERT_RAW="$("${APKSIGNER}" verify --print-certs "${APK_PATH}" | grep -m1 'SHA-256 digest:' | awk '{print $NF}' | tr '[:lower:]' '[:upper:]' || true)"
-            if [[ -n "${CERT_RAW}" ]]; then
-              CERT_FP="$(echo "${CERT_RAW}" | sed 's/../&:/g; s/:$//')"
-              echo "SIGNING_CERT_SHA256=${CERT_FP}" >> "${GITHUB_ENV}"
-              echo "Verified APK signing certificate SHA-256: ${CERT_FP}"
-            fi
+          if [[ -z "${APKSIGNER}" || ! -x "${APKSIGNER}" ]]; then
+            echo "::error::apksigner not found in Android SDK build-tools; cannot verify release APK signature."
+            exit 1
           fi
+
+          VERIFY_OUTPUT="$("${APKSIGNER}" verify --print-certs "${APK_PATH}")"
+          echo "${VERIFY_OUTPUT}"
+
+          CERT_RAW="$(printf '%s\n' "${VERIFY_OUTPUT}" | grep -m1 'SHA-256 digest:' | awk '{print $NF}' | tr '[:lower:]' '[:upper:]' || true)"
+          if [[ -z "${CERT_RAW}" ]]; then
+            echo "::error::Could not extract signing certificate SHA-256 digest from apksigner output."
+            exit 1
+          fi
+          CERT_FP="$(echo "${CERT_RAW}" | sed 's/../&:/g; s/:$//')"
+          EXPECTED_NORM="$(echo "${EXPECTED_CERT_SHA256}" | tr '[:lower:]' '[:upper:]' | tr -d ' ')"
+
+          if [[ "${CERT_FP}" != "${EXPECTED_NORM}" ]]; then
+            echo "::error::Release APK signing certificate SHA-256 mismatch!"
+            echo "::error::Expected: ${EXPECTED_NORM}"
+            echo "::error::Actual:   ${CERT_FP}"
+            exit 1
+          fi
+
+          echo "SIGNING_CERT_SHA256=${CERT_FP}" >> "${GITHUB_ENV}"
+          echo "Verified APK signing certificate SHA-256 matches expected fingerprint: ${CERT_FP}"
 
       - name: Create or update GitHub Release with APK attachment
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
           APK_PATH="release_assets/DreamLedger-${TAG_NAME}-release.apk"
           SUM_PATH="release_assets/SHA256SUMS.txt"
           SHA_VALUE="$(awk '{print $1}' "${SUM_PATH}")"
           SIZE_HUMAN="$(du -h "${APK_PATH}" | awk '{print $1}')"
-          CERT_LINE=""
-          if [[ -n "${SIGNING_CERT_SHA256:-}" ]]; then
-            CERT_LINE="| **签名证书 SHA-256** | \`${SIGNING_CERT_SHA256}\` |"
-          fi
+          RELEASE_NOTES="$(cat <<EOF
+          由 GitHub Actions 自动完成全部 JVM 单元测试、Android Lint 静态检查、Release R8 混淆构建及 \`apksigner\` 正式证书强验签。
+
+          | 项目 | 详情 |
+          | :--- | :--- |
+          | **安装包** | \`DreamLedger-${TAG_NAME}-release.apk\` |
+          | **文件大小** | \`${SIZE_HUMAN}\` |
+          | **签名类型** | ${SIGNING_LABEL} |
+          | **签名证书 SHA-256** | \`${SIGNING_CERT_SHA256}\` |
+          | **APK SHA-256** | \`${SHA_VALUE}\` |
+          | **详细变更** | 请查看仓库根目录 \`CHANGELOG.md\` 或 App 内「设置 → 关于夢账 → 更新日志」 |
+          EOF
+          )"
 
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
             gh release upload "${TAG_NAME}" "${APK_PATH}" "${SUM_PATH}" --clobber
+            gh release edit "${TAG_NAME}" --notes "${RELEASE_NOTES}"
           else
             PRERELEASE_FLAG=""
             if [[ "${TAG_NAME}" == *"-alpha"* || "${TAG_NAME}" == *"-beta"* || "${TAG_NAME}" == *"-rc"* ]]; then
@@ -142,17 +190,5 @@ jobs:
             gh release create "${TAG_NAME}" "${APK_PATH}" "${SUM_PATH}" \
               ${PRERELEASE_FLAG} \
               --title "夢账 DreamLedger ${TAG_NAME}" \
-              --notes "$(cat <<EOF
-          由 GitHub Actions 自动完成全部 JVM 单元测试并通过 Release R8 混淆构建。
-
-          | 项目 | 详情 |
-          | :--- | :--- |
-          | **安装包** | \`DreamLedger-${TAG_NAME}-release.apk\` |
-          | **文件大小** | \`${SIZE_HUMAN}\` |
-          | **签名类型** | ${SIGNING_LABEL} |
-          ${CERT_LINE}
-          | **APK SHA-256** | \`${SHA_VALUE}\` |
-          | **详细变更** | 请查看仓库根目录 \`CHANGELOG.md\` 或 App 内「设置 → 关于夢账 → 更新日志」 |
-          EOF
-          )"
+              --notes "${RELEASE_NOTES}"
           fi

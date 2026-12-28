@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.dreamledger.app.core.logging.DreamLogEntry
 import com.dreamledger.app.core.logging.DreamLogger
 import com.dreamledger.app.data.backup.BackupManager
+import com.dreamledger.app.data.backup.BackupRestorePreview
+import com.dreamledger.app.data.backup.SafetySnapshotMeta
 import com.dreamledger.app.data.backup.WebDavBackupFile
 import com.dreamledger.app.data.backup.WebDavBackupRepository
 import com.dreamledger.app.data.backup.WebDavConfig
@@ -15,6 +17,11 @@ import com.dreamledger.app.data.importer.ExternalBillRowStatus
 import com.dreamledger.app.data.local.entity.ImportBatchEntity
 import com.dreamledger.app.data.preferences.UserPreferencesRepository
 import com.dreamledger.app.data.repository.LedgerRepository
+import com.dreamledger.app.data.update.ApkDownloadProgress
+import com.dreamledger.app.data.update.AppUpdateRelease
+import com.dreamledger.app.data.update.AppUpdateRepository
+import com.dreamledger.app.data.update.UpdateCheckResult
+import com.dreamledger.app.data.update.UpdateErrorKind
 import com.dreamledger.app.domain.model.AccountModel
 import com.dreamledger.app.domain.model.CategoryModel
 import com.dreamledger.app.domain.model.DreamColorSpec
@@ -25,15 +32,20 @@ import com.dreamledger.app.domain.model.ThemeMode
 import com.dreamledger.app.domain.model.TransactionType
 import com.dreamledger.app.domain.model.UserPreferences
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import javax.inject.Inject
 
 @Immutable
@@ -55,6 +67,33 @@ data class ExternalImportUiState(
 )
 
 @Immutable
+data class BackupRestoreUiState(
+    val isPreparing: Boolean = false,
+    val isRestoring: Boolean = false,
+    val preview: BackupRestorePreview? = null,
+    val fromWebDav: Boolean = false,
+    val errorMessage: String? = null,
+    val safetySnapshot: SafetySnapshotMeta? = null
+)
+
+@Immutable
+data class AppUpdateUiState(
+    val isChecking: Boolean = false,
+    val availableRelease: AppUpdateRelease? = null,
+    val statusMessage: String? = null,
+    val isError: Boolean = false,
+    val errorKind: UpdateErrorKind? = null,
+    val showDialog: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadProgress: ApkDownloadProgress? = null,
+    val downloadedApkPath: String? = null,
+    val downloadedSha256: String? = null,
+    val downloadedSha256Verified: Boolean = false,
+    val needsInstallPermissionHint: Boolean = false,
+    val downloadErrorMessage: String? = null
+)
+
+@Immutable
 data class SettingsUiState(
     val preferences: UserPreferences = UserPreferences(),
     val accounts: List<AccountModel> = emptyList(),
@@ -63,9 +102,17 @@ data class SettingsUiState(
     val hasDemoData: Boolean = false,
     val webDav: WebDavUiState = WebDavUiState(),
     val externalImport: ExternalImportUiState = ExternalImportUiState(),
+    val backupRestore: BackupRestoreUiState = BackupRestoreUiState(),
+    val appUpdate: AppUpdateUiState = AppUpdateUiState(),
     val logEntries: List<DreamLogEntry> = emptyList(),
     val statusBanner: String? = null
-)
+) {
+    val hasUpdateBadge: Boolean
+        get() {
+            val rel = appUpdate.availableRelease ?: return false
+            return rel.versionName != preferences.ignoredUpdateVersion
+        }
+}
 
 private data class SettingsLedgerMeta(
     val accounts: List<AccountModel>,
@@ -79,12 +126,22 @@ class SettingsViewModel @Inject constructor(
     private val preferencesRepository: UserPreferencesRepository,
     private val ledgerRepository: LedgerRepository,
     private val backupManager: BackupManager,
-    private val webDavRepository: WebDavBackupRepository
+    private val webDavRepository: WebDavBackupRepository,
+    private val appUpdateRepository: AppUpdateRepository
 ) : ViewModel() {
 
     private val bannerFlow = MutableStateFlow<String?>(null)
     private val webDavActionFlow = MutableStateFlow(WebDavUiState())
     private val externalImportFlow = MutableStateFlow(ExternalImportUiState())
+    private val backupRestoreFlow = MutableStateFlow(BackupRestoreUiState())
+    private val appUpdateFlow = MutableStateFlow(AppUpdateUiState())
+
+    private var autoCheckAttemptedThisSession = false
+    private var apkDownloadJob: Job? = null
+
+    init {
+        refreshSafetySnapshotMeta()
+    }
 
     private val combinedWebDavFlow = combine(
         webDavRepository.configFlow,
@@ -110,25 +167,36 @@ class SettingsViewModel @Inject constructor(
     private val primarySettingsFlow = combine(
         preferencesRepository.preferencesFlow,
         ledgerMetaFlow,
-        combinedWebDavFlow
-    ) { prefs, meta, webDav ->
-        Triple(prefs, meta, webDav)
+        combinedWebDavFlow,
+        backupRestoreFlow
+    ) { prefs, meta, webDav, restoreState ->
+        SettingsPrimaryBundle(prefs, meta, webDav, restoreState)
     }
+
+    private data class SettingsPrimaryBundle(
+        val prefs: UserPreferences,
+        val meta: SettingsLedgerMeta,
+        val webDav: WebDavUiState,
+        val restore: BackupRestoreUiState
+    )
 
     val uiState: StateFlow<SettingsUiState> = combine(
         primarySettingsFlow,
         externalImportFlow,
+        appUpdateFlow,
         DreamLogger.entries,
         bannerFlow
-    ) { (prefs, meta, webDav), importState, logs, banner ->
+    ) { primary, importState, updateState, logs, banner ->
         SettingsUiState(
-            preferences = prefs,
-            accounts = meta.accounts,
-            categories = meta.categories,
-            importBatches = meta.importBatches,
-            hasDemoData = meta.hasDemoData,
-            webDav = webDav,
+            preferences = primary.prefs,
+            accounts = primary.meta.accounts,
+            categories = primary.meta.categories,
+            importBatches = primary.meta.importBatches,
+            hasDemoData = primary.meta.hasDemoData,
+            webDav = primary.webDav,
             externalImport = importState,
+            backupRestore = primary.restore,
+            appUpdate = updateState,
             logEntries = logs,
             statusBanner = banner
         )
@@ -304,26 +372,161 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    suspend fun exportBackupJson(): Result<String> = runCatching {
-        backupManager.exportToJson()
-    }.onSuccess {
-        DreamLogger.i("Backup", "Exported local JSON backup (${it.length} chars)", alwaysRecord = true)
-        bannerFlow.value = "JSON 备份已生成并导出"
-    }.onFailure { err ->
-        DreamLogger.e("Backup", "Local JSON export failed", err)
-        bannerFlow.value = "导出失败：${err.message}"
+    fun refreshSafetySnapshotMeta() {
+        viewModelScope.launch {
+            val meta = backupManager.getSafetySnapshotMeta()
+            backupRestoreFlow.update { it.copy(safetySnapshot = meta) }
+        }
     }
 
-    fun importBackupJson(rawJson: String) {
+    suspend fun exportBackupJson(): Result<String> = runCatching {
+        backupManager.exportToJson()
+    }.onFailure { err ->
+        DreamLogger.e("Backup", "Local JSON serialization failed", err)
+    }
+
+    fun onLocalBackupExportWritten(byteCount: Int) {
+        DreamLogger.i("Backup", "Exported local JSON backup ($byteCount bytes written)", alwaysRecord = true)
+        bannerFlow.value = "JSON 备份已成功写入并导出"
+    }
+
+    fun onLocalBackupExportFailed(err: Throwable) {
+        DreamLogger.e("Backup", "Local JSON file write failed", err)
+        bannerFlow.value = "导出失败：${err.message ?: "无法写入目标文件"}"
+    }
+
+    fun prepareLocalBackupRestore(rawJson: String, fileName: String) {
         viewModelScope.launch {
+            backupRestoreFlow.update {
+                it.copy(
+                    isPreparing = true,
+                    preview = null,
+                    fromWebDav = false,
+                    errorMessage = null
+                )
+            }
             runCatching {
-                backupManager.importFromJson(rawJson)
-            }.onSuccess { count ->
-                DreamLogger.i("Backup", "Restored local JSON backup ($count tx)", alwaysRecord = true)
-                bannerFlow.value = "备份恢复成功，共还原 $count 笔账单"
+                backupManager.inspectBackup(
+                    rawJson = rawJson,
+                    sourceLabel = "本地文件：$fileName",
+                    isSafetySnapshot = false
+                )
+            }.onSuccess { preview ->
+                backupRestoreFlow.update {
+                    it.copy(
+                        isPreparing = false,
+                        preview = preview,
+                        fromWebDav = false,
+                        errorMessage = null
+                    )
+                }
             }.onFailure { err ->
-                DreamLogger.e("Backup", "Local JSON restore failed", err)
-                bannerFlow.value = "导入失败：${err.message ?: "JSON 格式无效"}"
+                DreamLogger.e("Backup", "Local backup inspection failed", err)
+                backupRestoreFlow.update {
+                    it.copy(
+                        isPreparing = false,
+                        preview = null,
+                        fromWebDav = false,
+                        errorMessage = "无法解析备份文件：${err.message ?: "JSON 格式无效或版本不受支持"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun prepareSafetySnapshotRollback() {
+        viewModelScope.launch {
+            backupRestoreFlow.update {
+                it.copy(
+                    isPreparing = true,
+                    preview = null,
+                    fromWebDav = false,
+                    errorMessage = null
+                )
+            }
+            runCatching {
+                backupManager.inspectSafetySnapshot()
+            }.onSuccess { preview ->
+                backupRestoreFlow.update {
+                    it.copy(
+                        isPreparing = false,
+                        preview = preview,
+                        fromWebDav = false,
+                        errorMessage = null
+                    )
+                }
+            }.onFailure { err ->
+                DreamLogger.e("Backup", "Safety snapshot inspection failed", err)
+                backupRestoreFlow.update {
+                    it.copy(
+                        isPreparing = false,
+                        preview = null,
+                        fromWebDav = false,
+                        errorMessage = err.message ?: "无法读取安全快照"
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissBackupRestoreDialog() {
+        backupRestoreFlow.update {
+            if (it.isRestoring) it
+            else it.copy(
+                isPreparing = false,
+                preview = null,
+                fromWebDav = false,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun confirmBackupRestore(allowEmptyTransactions: Boolean, onCompleted: () -> Unit = {}) {
+        val current = backupRestoreFlow.value
+        val preview = current.preview ?: return
+        if (current.isRestoring || !preview.canProceed) return
+
+        viewModelScope.launch {
+            backupRestoreFlow.update { it.copy(isRestoring = true, errorMessage = null) }
+            runCatching {
+                val count = backupManager.importFromJson(
+                    rawJson = preview.rawJson,
+                    allowEmptyTransactions = allowEmptyTransactions,
+                    createSafetySnapshot = !preview.isSafetySnapshot
+                )
+                if (current.fromWebDav) {
+                    webDavRepository.markSyncedNow()
+                }
+                count
+            }.onSuccess { count ->
+                val snapshotMeta = backupManager.getSafetySnapshotMeta()
+                backupRestoreFlow.value = BackupRestoreUiState(safetySnapshot = snapshotMeta)
+                if (current.fromWebDav) {
+                    webDavActionFlow.update {
+                        it.copy(
+                            isBusy = false,
+                            message = "已成功恢复 $count 笔账单（恢复前已本地留存安全快照）",
+                            isError = false
+                        )
+                    }
+                    DreamLogger.i("WebDAV", "Restored cloud backup ($count tx)", alwaysRecord = true)
+                    bannerFlow.value = "云端备份恢复成功，共还原 $count 笔账单（已留存安全快照）"
+                } else if (preview.isSafetySnapshot) {
+                    DreamLogger.i("Backup", "Rolled back safety snapshot ($count tx)", alwaysRecord = true)
+                    bannerFlow.value = "已从安全快照回滚账本，共还原 $count 笔账单"
+                } else {
+                    DreamLogger.i("Backup", "Restored local JSON backup ($count tx)", alwaysRecord = true)
+                    bannerFlow.value = "备份恢复成功，共还原 $count 笔账单（已自动留存恢复前安全快照）"
+                }
+                onCompleted()
+            }.onFailure { err ->
+                DreamLogger.e("Backup", "Backup restore aborted/failed", err)
+                backupRestoreFlow.update {
+                    it.copy(
+                        isRestoring = false,
+                        errorMessage = err.message ?: "恢复失败，原账本未受影响"
+                    )
+                }
             }
         }
     }
@@ -433,27 +636,34 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun restoreWebDavBackup(file: WebDavBackupFile, onRestored: () -> Unit) {
+    fun prepareWebDavBackupRestore(file: WebDavBackupFile, onPreviewReady: () -> Unit) {
         viewModelScope.launch {
-            webDavActionFlow.update { it.copy(isBusy = true, message = "正在下载并还原 ${file.fileName}...", isError = false) }
+            webDavActionFlow.update { it.copy(isBusy = true, message = "正在下载并校验 ${file.fileName}...", isError = false) }
             runCatching {
-                webDavRepository.restoreFromRemote(file)
-            }.onSuccess { count ->
+                webDavRepository.inspectRemoteBackup(file)
+            }.onSuccess { preview ->
                 webDavActionFlow.update {
                     it.copy(
                         isBusy = false,
-                        message = "已成功恢复 $count 笔账单（恢复前已本地留存安全快照）",
+                        message = "已获取 ${file.fileName} 预览，请确认后恢复",
                         isError = false
                     )
                 }
-                bannerFlow.value = "WebDAV 恢复成功，共还原 $count 笔账单"
-                onRestored()
+                backupRestoreFlow.update {
+                    it.copy(
+                        isPreparing = false,
+                        preview = preview,
+                        fromWebDav = true,
+                        errorMessage = null
+                    )
+                }
+                onPreviewReady()
             }.onFailure { err ->
-                DreamLogger.e("WebDAV", "Restore failed for ${file.fileName}", err)
+                DreamLogger.e("WebDAV", "Download/inspect failed for ${file.fileName}", err)
                 webDavActionFlow.update {
                     it.copy(
                         isBusy = false,
-                        message = err.message ?: "恢复失败",
+                        message = err.message ?: "下载或校验云端备份失败",
                         isError = true
                     )
                 }
@@ -630,6 +840,290 @@ class SettingsViewModel @Inject constructor(
         externalImportFlow.value = ExternalImportUiState()
     }
 
+    // ---- In-App Update Check & Verified APK Installation ----
+
+    fun setAutoCheckUpdatesEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setAutoCheckUpdatesEnabled(enabled)
+            DreamLogger.i("Update", "AutoCheckUpdates -> $enabled")
+        }
+    }
+
+    fun setReceivePreReleaseUpdates(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setReceivePreReleaseUpdates(enabled)
+            appUpdateFlow.update {
+                if (it.isDownloading) it
+                else it.copy(
+                    availableRelease = null,
+                    statusMessage = null,
+                    isError = false,
+                    errorKind = null,
+                    downloadedApkPath = null,
+                    downloadedSha256 = null,
+                    downloadedSha256Verified = false
+                )
+            }
+            DreamLogger.i("Update", "ReceivePreReleaseUpdates -> $enabled")
+        }
+    }
+
+    /**
+     * Silent background check invoked once per cold start after the initial frame settles.
+     * Respects the user's [UserPreferences.autoCheckUpdatesEnabled] switch (zero network when OFF),
+     * a 24-hour cooldown window, and GitHub ETag conditional requests (304 consumes 0 quota).
+     * Never opens a blocking dialog during bookkeeping — only lights up subtle badges if a non-ignored update exists.
+     */
+    fun maybeAutoCheckUpdates() {
+        if (autoCheckAttemptedThisSession) return
+        autoCheckAttemptedThisSession = true
+        viewModelScope.launch {
+            delay(1_800L)
+            val prefs = preferencesRepository.preferencesFlow.first()
+            if (!prefs.autoCheckUpdatesEnabled) return@launch
+
+            val cacheMeta = preferencesRepository.getUpdateCheckCacheMeta()
+            val now = System.currentTimeMillis()
+            if (cacheMeta.lastCheckedAtMs > 0L && now - cacheMeta.lastCheckedAtMs < AUTO_CHECK_COOLDOWN_MS) {
+                return@launch
+            }
+
+            when (
+                val result = appUpdateRepository.checkForUpdates(
+                    includePreReleases = prefs.receivePreReleaseUpdates,
+                    cachedEtag = cacheMeta.etag,
+                    useConditionalEtag = true
+                )
+            ) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    preferencesRepository.saveUpdateCheckCacheMeta(now, result.etag)
+                    appUpdateFlow.update {
+                        it.copy(
+                            availableRelease = result.release,
+                            statusMessage = "发现新版本 v${result.release.versionName}",
+                            isError = false,
+                            errorKind = null
+                        )
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    preferencesRepository.saveUpdateCheckCacheMeta(now, result.etag)
+                    appUpdateFlow.update {
+                        it.copy(
+                            availableRelease = null,
+                            statusMessage = null,
+                            isError = false,
+                            errorKind = null
+                        )
+                    }
+                }
+                UpdateCheckResult.NotModified -> {
+                    preferencesRepository.saveUpdateCheckCacheMeta(now, cacheMeta.etag)
+                }
+                is UpdateCheckResult.Error -> {
+                    // Stay completely silent on background check failures
+                }
+            }
+        }
+    }
+
+    fun checkForUpdatesManually() {
+        val current = appUpdateFlow.value
+        if (current.isChecking) return
+        if (current.isDownloading && current.availableRelease != null) {
+            appUpdateFlow.update { it.copy(showDialog = true) }
+            return
+        }
+
+        viewModelScope.launch {
+            val prefs = preferencesRepository.preferencesFlow.first()
+            appUpdateFlow.update {
+                it.copy(
+                    isChecking = true,
+                    statusMessage = "正在检查 GitHub 最新版本...",
+                    isError = false,
+                    errorKind = null,
+                    downloadErrorMessage = null,
+                    needsInstallPermissionHint = false
+                )
+            }
+
+            val now = System.currentTimeMillis()
+            when (
+                val result = appUpdateRepository.checkForUpdates(
+                    includePreReleases = prefs.receivePreReleaseUpdates,
+                    cachedEtag = null,
+                    useConditionalEtag = false
+                )
+            ) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    preferencesRepository.saveUpdateCheckCacheMeta(now, result.etag)
+                    val sameRelease = appUpdateFlow.value.availableRelease?.tagName == result.release.tagName
+                    appUpdateFlow.update {
+                        it.copy(
+                            isChecking = false,
+                            availableRelease = result.release,
+                            statusMessage = "发现新版本 v${result.release.versionName}",
+                            isError = false,
+                            errorKind = null,
+                            showDialog = true,
+                            downloadedApkPath = if (sameRelease) it.downloadedApkPath else null,
+                            downloadedSha256 = if (sameRelease) it.downloadedSha256 else null,
+                            downloadedSha256Verified = if (sameRelease) it.downloadedSha256Verified else false,
+                            downloadErrorMessage = null,
+                            needsInstallPermissionHint = false
+                        )
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    preferencesRepository.saveUpdateCheckCacheMeta(now, result.etag)
+                    val msg = "当前已是最新版本（v${result.currentVersion}）"
+                    appUpdateFlow.update {
+                        it.copy(
+                            isChecking = false,
+                            availableRelease = null,
+                            statusMessage = msg,
+                            isError = false,
+                            errorKind = null,
+                            showDialog = false
+                        )
+                    }
+                    bannerFlow.value = msg
+                }
+                UpdateCheckResult.NotModified -> {
+                    preferencesRepository.saveUpdateCheckCacheMeta(now, null)
+                    appUpdateFlow.update { it.copy(isChecking = false) }
+                }
+                is UpdateCheckResult.Error -> {
+                    appUpdateFlow.update {
+                        it.copy(
+                            isChecking = false,
+                            statusMessage = result.message,
+                            isError = true,
+                            errorKind = result.kind,
+                            showDialog = true
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun openUpdateDialog() {
+        val state = appUpdateFlow.value
+        if (state.availableRelease != null || state.isError) {
+            appUpdateFlow.update { it.copy(showDialog = true) }
+        } else {
+            checkForUpdatesManually()
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        appUpdateFlow.update { it.copy(showDialog = false) }
+    }
+
+    fun ignoreAvailableUpdate() {
+        val release = appUpdateFlow.value.availableRelease ?: return
+        viewModelScope.launch {
+            preferencesRepository.setIgnoredUpdateVersion(release.versionName)
+            appUpdateFlow.update {
+                it.copy(
+                    showDialog = false,
+                    statusMessage = "已忽略 v${release.versionName}（下次可手动检查重新获取）"
+                )
+            }
+            bannerFlow.value = "已忽略 v${release.versionName} 提醒"
+        }
+    }
+
+    fun startApkDownloadAndVerify(onReadyToInstall: (File) -> Unit) {
+        val release = appUpdateFlow.value.availableRelease ?: return
+        if (appUpdateFlow.value.isDownloading) return
+
+        // If already downloaded & verified on disk for this release, trigger installer directly
+        val existingPath = appUpdateFlow.value.downloadedApkPath
+        if (!existingPath.isNullOrBlank()) {
+            val file = File(existingPath)
+            if (file.isFile && file.length() > 0L) {
+                appUpdateFlow.update { it.copy(needsInstallPermissionHint = false, downloadErrorMessage = null) }
+                onReadyToInstall(file)
+                return
+            }
+        }
+
+        apkDownloadJob?.cancel()
+        apkDownloadJob = viewModelScope.launch {
+            appUpdateFlow.update {
+                it.copy(
+                    isDownloading = true,
+                    downloadProgress = null,
+                    downloadErrorMessage = null,
+                    needsInstallPermissionHint = false
+                )
+            }
+            try {
+                val result = appUpdateRepository.downloadAndVerifyApk(
+                    release = release,
+                    onProgress = { progress ->
+                        appUpdateFlow.update { it.copy(downloadProgress = progress) }
+                    }
+                )
+                result.onSuccess { outcome ->
+                    appUpdateFlow.update {
+                        it.copy(
+                            isDownloading = false,
+                            downloadedApkPath = outcome.apkFile.absolutePath,
+                            downloadedSha256 = outcome.actualSha256,
+                            downloadedSha256Verified = outcome.sha256Verified,
+                            downloadErrorMessage = null
+                        )
+                    }
+                    onReadyToInstall(outcome.apkFile)
+                }.onFailure { err ->
+                    appUpdateFlow.update {
+                        it.copy(
+                            isDownloading = false,
+                            downloadProgress = null,
+                            downloadErrorMessage = err.message ?: "下载或校验安装包失败，可尝试通过浏览器下载"
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                appUpdateFlow.update {
+                    it.copy(
+                        isDownloading = false,
+                        downloadProgress = null
+                    )
+                }
+                throw e
+            }
+        }
+    }
+
+    fun cancelApkDownload() {
+        apkDownloadJob?.cancel()
+        apkDownloadJob = null
+        appUpdateFlow.update {
+            it.copy(
+                isDownloading = false,
+                downloadProgress = null,
+                downloadErrorMessage = null
+            )
+        }
+    }
+
+    fun setNeedsInstallPermissionHint(needsPermission: Boolean) {
+        appUpdateFlow.update { it.copy(needsInstallPermissionHint = needsPermission) }
+    }
+
+    fun setDownloadErrorMessage(message: String?) {
+        appUpdateFlow.update { it.copy(downloadErrorMessage = message) }
+    }
+
+    override fun onCleared() {
+        apkDownloadJob?.cancel()
+    }
+
     // ---- Debug Log Diagnostics ----
 
     suspend fun exportDiagnosticLogs(): String = DreamLogger.exportLogsText()
@@ -647,5 +1141,9 @@ class SettingsViewModel @Inject constructor(
 
     fun consumeBanner() {
         bannerFlow.value = null
+    }
+
+    private companion object {
+        const val AUTO_CHECK_COOLDOWN_MS = 24L * 60L * 60L * 1000L
     }
 }

@@ -28,6 +28,7 @@ data class StatsUiState(
     val month: Int = YearMonth.now().monthValue,
     val selectedType: TransactionType = TransactionType.EXPENSE,
     val currencySymbol: String = "¥",
+    val privacyMaskEnabled: Boolean = false,
     val snapshot: StatsSnapshot = StatsSnapshot(
         period = StatsPeriod.MONTH,
         year = YearMonth.now().year,
@@ -81,6 +82,7 @@ class StatsViewModel @Inject constructor(
                     month = q.yearMonth.monthValue,
                     selectedType = q.type,
                     currencySymbol = prefs.currencySymbol,
+                    privacyMaskEnabled = prefs.privacyMaskEnabled,
                     snapshot = snapshot
                 )
             }

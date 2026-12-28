@@ -23,14 +23,19 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.maxLengthTrim
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,8 +63,11 @@ import com.dreamledger.app.domain.util.MoneyFormatter
 import com.dreamledger.app.ui.components.calendar.DreamCalendarPickerDialog
 import com.dreamledger.app.ui.theme.CategoryIconRegistry
 import com.dreamledger.app.ui.theme.LocalDreamColors
+import com.dreamledger.app.ui.util.LocalPrivacyMaskEnabled
+import com.dreamledger.app.ui.util.PrivacyMoneyFormatter
 import com.kyant.shapes.Capsule
 import com.kyant.shapes.RoundedRectangle
+import kotlinx.coroutines.flow.distinctUntilChanged
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.TabRowWithContour
@@ -93,6 +101,26 @@ fun RecordEditorSheet(
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
     var wasImeVisible by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    val noteState = rememberTextFieldState(initialText = state.draft.note)
+
+    // One-way sync: TextFieldState -> ViewModel without rewriting active IME composing buffer
+    LaunchedEffect(noteState) {
+        snapshotFlow { noteState.text.toString() }
+            .distinctUntilChanged()
+            .collect { text ->
+                if (text != viewModel.uiState.value.draft.note) {
+                    viewModel.updateNote(text)
+                }
+            }
+    }
+
+    // Sync external draft loads (new / edit / parsed / deeplink) into noteState
+    LaunchedEffect(state.draft.sessionToken) {
+        val target = state.draft.note
+        if (noteState.text.toString() != target) {
+            noteState.setTextAndPlaceCursorAtEnd(target)
+        }
+    }
 
     val clearNoteFocus: () -> Unit = {
         focusManager.clearFocus(force = true)
@@ -280,13 +308,13 @@ fun RecordEditorSheet(
                     onCycleDate = { nextEpoch -> viewModel.updateOccurredAt(nextEpoch) }
                 )
                 TextField(
-                    value = state.draft.note,
-                    onValueChange = viewModel::updateNote,
+                    state = noteState,
                     label = "添加备注（可选）",
                     useLabelAsPlaceholder = true,
-                    singleLine = true,
+                    inputTransformation = InputTransformation.maxLengthTrim(60),
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { clearNoteFocus() }),
+                    onKeyboardAction = { clearNoteFocus() },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -493,9 +521,10 @@ private fun TransferAccountSelector(
             onSelect = onSelectTo
         )
         val fromAcc = accounts.firstOrNull { it.id == fromAccountId }
+        val privacyMasked = LocalPrivacyMaskEnabled.current
         if (fromAcc != null) {
             Text(
-                text = "当前「${fromAcc.name}」余额：${MoneyFormatter.formatCents(fromAcc.balanceCents, currencySymbol)}",
+                text = "当前「${fromAcc.name}」余额：${PrivacyMoneyFormatter.formatCents(fromAcc.balanceCents, currencySymbol, privacyMasked)}",
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 style = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum")
             )

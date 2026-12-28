@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastRoundToInt
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dreamledger.app.core.logging.DreamLogger
 import com.dreamledger.app.domain.model.SubPageTransitionStyle
 import com.dreamledger.app.domain.model.TransactionType
@@ -52,6 +53,7 @@ import com.dreamledger.app.ui.screens.settings.SettingsViewModel
 import com.dreamledger.app.ui.screens.settings.ThemeSubScreen
 import com.dreamledger.app.ui.screens.stats.StatsScreen
 import com.dreamledger.app.ui.screens.stats.StatsViewModel
+import com.dreamledger.app.ui.util.LocalPrivacyMaskEnabled
 import com.dreamledger.app.ui.util.LocalScrollEndHapticsEnabled
 import com.dreamledger.app.ui.util.LocalSystemHapticFeedback
 import com.dreamledger.app.ui.util.NoOpHapticFeedback
@@ -144,6 +146,10 @@ fun DreamAppShell(
     val settingsViewModel: SettingsViewModel = hiltViewModel()
     val editorViewModel: RecordEditorViewModel = hiltViewModel()
 
+    LaunchedEffect(Unit) {
+        settingsViewModel.maybeAutoCheckUpdates()
+    }
+
     LaunchedEffect(pendingDeepLinkUri) {
         if (!pendingDeepLinkUri.isNullOrBlank()) {
             editorViewModel.startFromDeepLink(pendingDeepLinkUri) {
@@ -232,6 +238,7 @@ fun DreamAppShell(
         LocalSystemHapticFeedback provides systemHaptic,
         LocalHapticFeedback provides controlHaptic,
         LocalScrollEndHapticsEnabled provides preferences.scrollEndHapticsEnabled,
+        LocalPrivacyMaskEnabled provides preferences.privacyMaskEnabled,
         LocalOnboardingRegistry provides onboardingRegistry
     ) {
         Scaffold(
@@ -352,8 +359,24 @@ fun DreamAppShell(
                     }
 
                     entry<DreamRoute.About>(swipeDismiss = swipeDismissDirection) {
+                        val aboutSettingsState by settingsViewModel.uiState.collectAsStateWithLifecycle()
                         AboutSubScreen(
                             maxRefreshRateHz = maxRefreshRateHz,
+                            preferences = aboutSettingsState.preferences,
+                            updateState = aboutSettingsState.appUpdate,
+                            hasUpdateBadge = aboutSettingsState.hasUpdateBadge,
+                            statusBanner = aboutSettingsState.statusBanner,
+                            onConsumeBanner = settingsViewModel::consumeBanner,
+                            onSetAutoCheckUpdates = settingsViewModel::setAutoCheckUpdatesEnabled,
+                            onSetReceivePreReleases = settingsViewModel::setReceivePreReleaseUpdates,
+                            onCheckUpdatesManually = settingsViewModel::checkForUpdatesManually,
+                            onOpenUpdateDialog = settingsViewModel::openUpdateDialog,
+                            onDismissUpdateDialog = settingsViewModel::dismissUpdateDialog,
+                            onIgnoreUpdateVersion = settingsViewModel::ignoreAvailableUpdate,
+                            onStartApkDownloadAndVerify = settingsViewModel::startApkDownloadAndVerify,
+                            onCancelApkDownload = settingsViewModel::cancelApkDownload,
+                            onSetNeedsInstallPermissionHint = settingsViewModel::setNeedsInstallPermissionHint,
+                            onSetDownloadErrorMessage = settingsViewModel::setDownloadErrorMessage,
                             onBack = popRoute,
                             onOpenChangelog = { pushRoute(DreamRoute.Changelog) },
                             onOpenOpenSource = { pushRoute(DreamRoute.OpenSource) },

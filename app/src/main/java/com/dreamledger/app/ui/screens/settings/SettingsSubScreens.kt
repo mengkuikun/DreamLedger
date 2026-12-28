@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.R as LucideR
 import com.dreamledger.app.BuildConfig
+import com.dreamledger.app.domain.model.UserPreferences
 import com.dreamledger.app.ui.components.glass.describeDeviceGlassCapability
 import com.dreamledger.app.ui.components.kernelsu.DreamSectionCard
 import com.dreamledger.app.ui.components.kernelsu.DreamSectionHeader
@@ -65,6 +67,7 @@ import com.dreamledger.app.ui.theme.LocalDreamColors
 import com.dreamledger.app.ui.util.dreamScrollEndHaptic
 import com.kyant.shapes.Capsule
 import com.kyant.shapes.RoundedRectangle
+import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
@@ -74,8 +77,10 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
+import java.io.File
 
 enum class SettingsSubPage {
     THEME,
@@ -138,6 +143,21 @@ private fun SubPageTopBar(
 @Composable
 fun AboutSubScreen(
     maxRefreshRateHz: Int,
+    preferences: UserPreferences,
+    updateState: AppUpdateUiState,
+    hasUpdateBadge: Boolean,
+    statusBanner: String?,
+    onConsumeBanner: () -> Unit,
+    onSetAutoCheckUpdates: (Boolean) -> Unit,
+    onSetReceivePreReleases: (Boolean) -> Unit,
+    onCheckUpdatesManually: () -> Unit,
+    onOpenUpdateDialog: () -> Unit,
+    onDismissUpdateDialog: () -> Unit,
+    onIgnoreUpdateVersion: () -> Unit,
+    onStartApkDownloadAndVerify: ((File) -> Unit) -> Unit,
+    onCancelApkDownload: () -> Unit,
+    onSetNeedsInstallPermissionHint: (Boolean) -> Unit,
+    onSetDownloadErrorMessage: (String?) -> Unit,
     onBack: () -> Unit,
     onOpenChangelog: () -> Unit,
     onOpenOpenSource: () -> Unit,
@@ -149,6 +169,14 @@ fun AboutSubScreen(
     val dreamColors = LocalDreamColors.current
     val isDark = dreamColors.isDark
     var showReplayConfirm by remember { mutableStateOf(false) }
+
+    LaunchedEffect(statusBanner) {
+        if (!statusBanner.isNullOrBlank()) {
+            delay(3_200L)
+            onConsumeBanner()
+        }
+    }
+
     val heroBase = lerp(
         MiuixTheme.colorScheme.surfaceContainer,
         MiuixTheme.colorScheme.primaryContainer,
@@ -170,6 +198,29 @@ fun AboutSubScreen(
             .navigationBarsPadding()
     ) {
         SubPageTopBar(title = "关于夢账", onBack = onBack)
+
+        AnimatedVisibility(
+            visible = !statusBanner.isNullOrBlank(),
+            enter = expandVertically() + fadeIn(tween(160)),
+            exit = shrinkVertically() + fadeOut(tween(140))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedRectangle(14.dp))
+                    .background(MiuixTheme.colorScheme.primaryContainer)
+                    .clickable(onClick = onConsumeBanner)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = statusBanner.orEmpty(),
+                    color = MiuixTheme.colorScheme.onPrimaryContainer,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
 
         LazyColumn(
             modifier = Modifier
@@ -216,6 +267,25 @@ fun AboutSubScreen(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium
                     )
+                    if (hasUpdateBadge && updateState.availableRelease != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier
+                                .clip(Capsule())
+                                .background(MiuixTheme.colorScheme.primary)
+                                .clickable(onClick = onOpenUpdateDialog)
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "发现新版本 v${updateState.availableRelease.versionName} · 点击更新",
+                                color = MiuixTheme.colorScheme.onPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(14.dp))
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -231,6 +301,72 @@ fun AboutSubScreen(
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         fontSize = 11.sp
                     )
+                }
+            }
+
+            item(key = "about_updates") {
+                val updateSummary = when {
+                    updateState.isChecking -> "正在连接 GitHub 检查最新版本..."
+                    updateState.isDownloading && updateState.availableRelease != null -> {
+                        val pct = updateState.downloadProgress?.fraction?.let { " ${(it * 100).toInt()}%" }.orEmpty()
+                        "正在下载 v${updateState.availableRelease.versionName}$pct · 点击查看进度"
+                    }
+                    hasUpdateBadge && updateState.availableRelease != null -> {
+                        "发现新版本 v${updateState.availableRelease.versionName} · 点击查看日志与校验安装"
+                    }
+                    !updateState.statusMessage.isNullOrBlank() -> updateState.statusMessage
+                    else -> "当前 v${BuildConfig.VERSION_NAME} · 从 GitHub Releases 检查并校验更新"
+                }
+
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    DreamSectionHeader(title = "应用更新")
+                    DreamSectionCard {
+                        ArrowPreference(
+                            title = "检查更新",
+                            summary = updateSummary,
+                            startAction = {
+                                SettingsLeadingIcon(
+                                    iconRes = com.dreamledger.app.R.drawable.ic_pref_system_update,
+                                    tint = if (hasUpdateBadge || updateState.isDownloading) {
+                                        MiuixTheme.colorScheme.primary
+                                    } else {
+                                        MiuixTheme.colorScheme.onBackground
+                                    }
+                                )
+                            },
+                            onClick = {
+                                if (updateState.isDownloading || (hasUpdateBadge && updateState.availableRelease != null)) {
+                                    onOpenUpdateDialog()
+                                } else {
+                                    onCheckUpdatesManually()
+                                }
+                            }
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            thickness = 0.6.dp,
+                            color = MiuixTheme.colorScheme.dividerLine
+                        )
+                        SwitchPreference(
+                            title = "启动时自动检查更新",
+                            summary = "开启后冷启动静默检查（24 小时冷却、仅轻角标提示）；关闭后完全零联网，仅手动检查",
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_schedule) },
+                            checked = preferences.autoCheckUpdatesEnabled,
+                            onCheckedChange = onSetAutoCheckUpdates
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            thickness = 0.6.dp,
+                            color = MiuixTheme.colorScheme.dividerLine
+                        )
+                        SwitchPreference(
+                            title = "接收测试版更新（Beta / RC）",
+                            summary = "开启后可提前体验预发行测试版，关闭则仅追踪正式稳定版",
+                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_rocket_launch) },
+                            checked = preferences.receivePreReleaseUpdates,
+                            onCheckedChange = onSetReceivePreReleases
+                        )
+                    }
                 }
             }
 
@@ -309,6 +445,18 @@ fun AboutSubScreen(
             }
         }
     }
+
+    AppUpdateDialog(
+        state = updateState,
+        onDismiss = onDismissUpdateDialog,
+        onRetryCheck = onCheckUpdatesManually,
+        onIgnoreVersion = onIgnoreUpdateVersion,
+        onStartDownloadAndVerify = onStartApkDownloadAndVerify,
+        onCancelDownload = onCancelApkDownload,
+        onNeedsInstallPermission = onSetNeedsInstallPermissionHint,
+        onInstallError = { msg -> onSetDownloadErrorMessage(msg) },
+        onCopyMessage = onCopyMessage
+    )
 
     OverlayDialog(
         show = showReplayConfirm,

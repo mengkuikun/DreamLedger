@@ -23,6 +23,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.maxLengthTrim
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,6 +36,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,10 +67,12 @@ import com.dreamledger.app.ui.components.onboarding.OnboardingTarget
 import com.dreamledger.app.ui.components.onboarding.onboardingTarget
 import com.dreamledger.app.ui.theme.CategoryIconRegistry
 import com.dreamledger.app.ui.theme.LocalDreamColors
+import com.dreamledger.app.ui.util.LocalPrivacyMaskEnabled
 import com.dreamledger.app.ui.util.dreamScrollEndHaptic
 import com.kyant.shapes.Capsule
 import com.kyant.shapes.RoundedRectangle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
@@ -109,7 +117,7 @@ fun AssetsScreen(
         else allAccounts.filter { it.type == selectedFilterType }
     }
 
-    val masked = state.privacyMaskEnabled
+    val masked = LocalPrivacyMaskEnabled.current || state.privacyMaskEnabled
     val maskedMoney = "${state.currencySymbol}••••"
 
     Column(
@@ -657,13 +665,16 @@ private fun AccountEditorDialog(
     onSave: (String, AccountType, Long, String, Long, Boolean) -> Unit,
     onDelete: (AccountModel) -> Unit
 ) {
-    var name by remember(show, existing) { mutableStateOf(existing?.name.orEmpty()) }
-    var balanceText by remember(show, existing) {
-        mutableStateOf(
-            existing?.let {
-                MoneyFormatter.formatPlainCents(it.balanceCents).replace(",", "")
-            } ?: "0.00"
-        )
+    val nameState = rememberTextFieldState()
+    val balanceState = rememberTextFieldState()
+    val balanceInputTransformation = remember {
+        InputTransformation {
+            val raw = asCharSequence().toString()
+            val filtered = raw.filter { ch -> ch.isDigit() || ch == '.' || ch == '-' }.take(14)
+            if (filtered != raw) {
+                replace(0, length, filtered)
+            }
+        }
     }
     var selectedType by remember(show, existing) { mutableStateOf(existing?.type ?: AccountType.EWALLET) }
     var selectedIcon by remember(show, existing) { mutableStateOf(existing?.iconKey ?: "wallet") }
@@ -671,6 +682,27 @@ private fun AccountEditorDialog(
     var includeInNetWorth by remember(show, existing) { mutableStateOf(existing?.includeInNetWorth ?: true) }
     var showCustomColorPicker by remember(show, existing) { mutableStateOf(false) }
     var errorMsg by remember(show, existing) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(show, existing?.id, existing?.name, existing?.balanceCents) {
+        if (show) {
+            val initialName = existing?.name.orEmpty()
+            if (nameState.text.toString() != initialName) {
+                nameState.setTextAndPlaceCursorAtEnd(initialName)
+            }
+            val initialBalance = existing?.let {
+                MoneyFormatter.formatPlainCents(it.balanceCents).replace(",", "")
+            } ?: "0.00"
+            if (balanceState.text.toString() != initialBalance) {
+                balanceState.setTextAndPlaceCursorAtEnd(initialBalance)
+            }
+        }
+    }
+
+    LaunchedEffect(nameState, balanceState) {
+        snapshotFlow { nameState.text.toString() to balanceState.text.toString() }
+            .distinctUntilChanged()
+            .collect { errorMsg = null }
+    }
 
     OverlayDialog(
         show = show,
@@ -711,7 +743,7 @@ private fun AccountEditorDialog(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = name.ifBlank { "卡面实时预览" },
+                            text = nameState.text.toString().ifBlank { "卡面实时预览" },
                             color = Color.White,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -727,26 +759,20 @@ private fun AccountEditorDialog(
                 }
 
                 TextField(
-                    value = name,
-                    onValueChange = {
-                        name = it.take(18)
-                        errorMsg = null
-                    },
+                    state = nameState,
                     label = "账户名称（如 微信钱包、招行卡）",
                     useLabelAsPlaceholder = true,
-                    singleLine = true,
+                    inputTransformation = InputTransformation.maxLengthTrim(18),
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 TextField(
-                    value = balanceText,
-                    onValueChange = {
-                        balanceText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == '-' }.take(14)
-                        errorMsg = null
-                    },
+                    state = balanceState,
                     label = "当前余额（负债可填负数，如 -500）",
                     useLabelAsPlaceholder = true,
-                    singleLine = true,
+                    inputTransformation = balanceInputTransformation,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (existing != null) {
@@ -901,12 +927,12 @@ private fun AccountEditorDialog(
                     text = "保存",
                     colors = ButtonDefaults.textButtonColorsPrimary(),
                     onClick = {
-                        val trimmed = name.trim()
+                        val trimmed = nameState.text.toString().trim()
                         if (trimmed.isEmpty()) {
                             errorMsg = "请填写账户名称"
                             return@TextButton
                         }
-                        val parsedCents = parseSignedCents(balanceText)
+                        val parsedCents = parseSignedCents(balanceState.text.toString())
                         if (parsedCents == null) {
                             errorMsg = "余额格式无效"
                             return@TextButton

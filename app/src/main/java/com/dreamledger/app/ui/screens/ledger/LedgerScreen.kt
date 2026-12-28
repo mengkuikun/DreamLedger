@@ -22,6 +22,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.maxLengthTrim
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -29,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,10 +67,13 @@ import com.dreamledger.app.ui.components.onboarding.OnboardingTarget
 import com.dreamledger.app.ui.components.onboarding.onboardingTarget
 import com.dreamledger.app.ui.theme.CategoryIconRegistry
 import com.dreamledger.app.ui.theme.LocalDreamColors
+import com.dreamledger.app.ui.util.LocalPrivacyMaskEnabled
+import com.dreamledger.app.ui.util.PrivacyMoneyFormatter
 import com.dreamledger.app.ui.util.dreamScrollEndHaptic
 import com.kyant.shapes.Capsule
 import com.kyant.shapes.RoundedRectangle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
@@ -92,6 +102,23 @@ fun LedgerScreen(
     var showMonthPicker by remember { mutableStateOf(false) }
     var showBudgetDialog by remember { mutableStateOf(false) }
     var quickActionRecord by remember { mutableStateOf<TransactionRecord?>(null) }
+    val searchState = rememberTextFieldState(initialText = state.searchQuery)
+
+    LaunchedEffect(searchState) {
+        snapshotFlow { searchState.text.toString() }
+            .distinctUntilChanged()
+            .collect { query ->
+                if (query != viewModel.uiState.value.searchQuery) {
+                    viewModel.updateSearchQuery(query)
+                }
+            }
+    }
+
+    LaunchedEffect(state.isSearchActive) {
+        if (!state.isSearchActive && searchState.text.isNotEmpty()) {
+            searchState.clearText()
+        }
+    }
 
     LaunchedEffect(state.feedbackMessage) {
         if (state.feedbackMessage != null) {
@@ -100,7 +127,7 @@ fun LedgerScreen(
         }
     }
 
-    val masked = state.privacyMaskEnabled
+    val masked = LocalPrivacyMaskEnabled.current || state.privacyMaskEnabled
     val maskedMoney = "${state.currencySymbol}••••"
 
     Column(
@@ -184,11 +211,10 @@ fun LedgerScreen(
                     .padding(bottom = 10.dp)
             ) {
                 TextField(
-                    value = state.searchQuery,
-                    onValueChange = viewModel::updateSearchQuery,
+                    state = searchState,
                     label = "搜索备注、分类或账户...",
                     useLabelAsPlaceholder = true,
-                    singleLine = true,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -392,7 +418,7 @@ fun LedgerScreen(
         show = activeQuickRecord != null,
         title = activeQuickRecord?.category?.name ?: "账单快捷操作",
         summary = activeQuickRecord?.let { rec ->
-            val amt = MoneyFormatter.formatCents(rec.amountCents, state.currencySymbol)
+            val amt = PrivacyMoneyFormatter.formatCents(rec.amountCents, state.currencySymbol, masked)
             if (rec.note.isNotBlank()) "${rec.account.name} · $amt · ${rec.note}" else "${rec.account.name} · $amt"
         },
         onDismissRequest = { quickActionRecord = null }
@@ -482,14 +508,19 @@ private fun MonthlyBudgetDialog(
     onDismiss: () -> Unit,
     onSave: (Long) -> Unit
 ) {
-    var budgetText by remember(show, currentBudgetCents) {
-        mutableStateOf(
-            if (currentBudgetCents > 0L) {
+    val budgetState = rememberTextFieldState()
+
+    LaunchedEffect(show, currentBudgetCents) {
+        if (show) {
+            val initial = if (currentBudgetCents > 0L) {
                 MoneyFormatter.formatPlainCents(currentBudgetCents).replace(",", "").removeSuffix(".00")
             } else {
                 ""
             }
-        )
+            if (budgetState.text.toString() != initial) {
+                budgetState.setTextAndPlaceCursorAtEnd(initial)
+            }
+        }
     }
 
     OverlayDialog(
@@ -510,11 +541,11 @@ private fun MonthlyBudgetDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 TextField(
-                    value = budgetText,
-                    onValueChange = { budgetText = it.take(12) },
+                    state = budgetState,
                     label = "月度预算金额（如 3000，单位 $currencySymbol）",
                     useLabelAsPlaceholder = true,
-                    singleLine = true,
+                    inputTransformation = InputTransformation.maxLengthTrim(12),
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(
@@ -527,7 +558,7 @@ private fun MonthlyBudgetDialog(
                                 .weight(1f)
                                 .clip(Capsule())
                                 .background(MiuixTheme.colorScheme.surface)
-                                .clickable { budgetText = preset }
+                                .clickable { budgetState.setTextAndPlaceCursorAtEnd(preset) }
                                 .padding(vertical = 7.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -564,7 +595,7 @@ private fun MonthlyBudgetDialog(
                     text = "保存",
                     colors = ButtonDefaults.textButtonColorsPrimary(),
                     onClick = {
-                        val trimmed = budgetText.trim()
+                        val trimmed = budgetState.text.toString().trim()
                         val cents = if (trimmed.isEmpty()) 0L else {
                             (AmountExpressionEvaluator.evaluateToCents(trimmed) ?: 0L).coerceAtLeast(0L)
                         }

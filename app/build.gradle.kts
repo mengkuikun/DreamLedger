@@ -18,8 +18,8 @@ android {
         applicationId = "com.dreamledger.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.0.0-beta.2"
+        versionCode = 3
+        versionName = "1.0.0-beta.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -28,11 +28,18 @@ android {
     val releaseStorePassword = System.getenv("SIGNING_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
     val releaseKeyAlias = System.getenv("SIGNING_KEY_ALIAS")?.takeIf { it.isNotBlank() }
     val releaseKeyPassword = System.getenv("SIGNING_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+    val requireReleaseSigning = System.getenv("REQUIRE_RELEASE_SIGNING").equals("true", ignoreCase = true)
     val hasReleaseSigning = releaseKeystorePath != null &&
         file(releaseKeystorePath).isFile &&
         releaseStorePassword != null &&
         releaseKeyAlias != null &&
         releaseKeyPassword != null
+
+    if (requireReleaseSigning && !hasReleaseSigning) {
+        throw org.gradle.api.GradleException(
+            "REQUIRE_RELEASE_SIGNING=true is enabled, but release signing keystore or credentials are missing. Refusing to fall back to debug signing."
+        )
+    }
 
     signingConfigs {
         if (hasReleaseSigning) {

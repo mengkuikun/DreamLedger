@@ -1,0 +1,188 @@
+package com.dreamledger.app.data.update
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AppUpdateParserTest {
+
+    private val sampleApkSha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    private val sampleReleasesJson = """
+        [
+          {
+            "tag_name": "v1.1.0-beta.1",
+            "name": "夢账 DreamLedger v1.1.0-beta.1",
+            "body": "测试版新特性\n| **APK SHA-256** | `$sampleApkSha` |",
+            "draft": false,
+            "prerelease": true,
+            "published_at": "2027-01-10T08:30:00Z",
+            "html_url": "https://github.com/mengkuikun/DreamLedger/releases/tag/v1.1.0-beta.1",
+            "assets": [
+              {
+                "name": "DreamLedger-v1.1.0-beta.1-release.apk",
+                "size": 2621440,
+                "browser_download_url": "https://github.com/mengkuikun/DreamLedger/releases/download/v1.1.0-beta.1/DreamLedger-v1.1.0-beta.1-release.apk"
+              },
+              {
+                "name": "SHA256SUMS.txt",
+                "size": 102,
+                "browser_download_url": "https://github.com/mengkuikun/DreamLedger/releases/download/v1.1.0-beta.1/SHA256SUMS.txt"
+              }
+            ]
+          },
+          {
+            "tag_name": "v2.0.0",
+            "name": "Draft Release",
+            "body": "Unpublished draft",
+            "draft": true,
+            "prerelease": false,
+            "published_at": "2027-02-01T00:00:00Z",
+            "html_url": "https://github.com/mengkuikun/DreamLedger/releases/tag/v2.0.0",
+            "assets": []
+          },
+          {
+            "tag_name": "nightly-build",
+            "name": "Invalid SemVer Tag",
+            "draft": false,
+            "prerelease": false,
+            "assets": []
+          },
+          {
+            "tag_name": "v1.0.0",
+            "name": "夢账 DreamLedger v1.0.0",
+            "body": "正式首版发布\n| **签名证书 SHA-256** | `5F:CB:4B:09:A5:01:25:7F:A7:89:67:76:6F:B7:AC:47:77:70:DA:9D:23:80:39:E6:D8:87:6B:95:55:6B:2F:23` |\n| **APK SHA-256** | `$sampleApkSha` |",
+            "draft": false,
+            "prerelease": false,
+            "published_at": "2027-01-01T12:00:00Z",
+            "html_url": "https://github.com/mengkuikun/DreamLedger/releases/tag/v1.0.0",
+            "assets": [
+              {
+                "name": "DreamLedger-v1.0.0-debug.apk",
+                "size": 9000000,
+                "browser_download_url": "https://example.com/debug.apk"
+              },
+              {
+                "name": "DreamLedger-v1.0.0-release.apk",
+                "size": 2516582,
+                "browser_download_url": "https://github.com/mengkuikun/DreamLedger/releases/download/v1.0.0/DreamLedger-v1.0.0-release.apk"
+              },
+              {
+                "name": "SHA256SUMS.txt",
+                "size": 100,
+                "browser_download_url": "https://github.com/mengkuikun/DreamLedger/releases/download/v1.0.0/SHA256SUMS.txt"
+              }
+            ]
+          }
+        ]
+    """.trimIndent()
+
+    @Test
+    fun stableChannelSkipsDraftInvalidAndPreReleaseAndPicksReleaseApk() {
+        val dtos = AppUpdateParser.parseReleasesJson(sampleReleasesJson)
+        val selected = AppUpdateParser.selectLatestUpdate(
+            releases = dtos,
+            currentVersionName = "1.0.0-beta.2",
+            includePreReleases = false
+        )
+
+        assertNotNull(selected)
+        assertEquals("1.0.0", selected!!.versionName)
+        assertEquals("v1.0.0", selected.tagName)
+        assertFalse(selected.isPreRelease)
+        assertEquals("2027-01-01", selected.publishedDate)
+        assertEquals("DreamLedger-v1.0.0-release.apk", selected.apkFileName)
+        assertEquals(sampleApkSha, selected.expectedSha256)
+    }
+
+    @Test
+    fun preReleaseChannelSelectsHighestBetaRelease() {
+        val dtos = AppUpdateParser.parseReleasesJson(sampleReleasesJson)
+        val selected = AppUpdateParser.selectLatestUpdate(
+            releases = dtos,
+            currentVersionName = "1.0.0",
+            includePreReleases = true
+        )
+
+        assertNotNull(selected)
+        assertEquals("1.1.0-beta.1", selected!!.versionName)
+        assertTrue(selected.isPreRelease)
+        assertEquals("2027-01-10", selected.publishedDate)
+    }
+
+    @Test
+    fun returnsNullWhenAlreadyAtOrAboveLatestVersion() {
+        val dtos = AppUpdateParser.parseReleasesJson(sampleReleasesJson)
+        assertNull(
+            AppUpdateParser.selectLatestUpdate(
+                releases = dtos,
+                currentVersionName = "1.0.0",
+                includePreReleases = false
+            )
+        )
+        assertNull(
+            AppUpdateParser.selectLatestUpdate(
+                releases = dtos,
+                currentVersionName = "1.1.0-beta.1",
+                includePreReleases = true
+            )
+        )
+    }
+
+    @Test
+    fun extractsChecksumMatchingTargetFilenameAndSanitizesPaths() {
+        val otherSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        val sums = """
+            $otherSha  other-file.zip
+            $sampleApkSha  DreamLedger-v1.0.0-release.apk
+        """.trimIndent()
+
+        assertEquals(
+            sampleApkSha,
+            AppUpdateParser.extractSha256FromChecksumFile(sums, "DreamLedger-v1.0.0-release.apk")
+        )
+        assertEquals(
+            "DreamLedger-v1.0.0-release.apk",
+            AppUpdateParser.sanitizeApkFileName("DreamLedger-v1.0.0-release.apk", "1.0.0")
+        )
+        assertEquals(
+            ".._.._evil.apk",
+            AppUpdateParser.sanitizeApkFileName("../../evil.apk", "1.0.0")
+        )
+        assertEquals(
+            "DreamLedger-v1.0.0-release.apk",
+            AppUpdateParser.sanitizeApkFileName("not-an-apk.txt", "1.0.0")
+        )
+    }
+
+    @Test
+    fun parseReleasesAtomFallbackExtractsTagNotesAndApkAssets() {
+        val atomXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <id>tag:github.com,2008:Repository/12345/v1.0.0-beta.3</id>
+                <updated>2026-12-27T17:00:00Z</updated>
+                <link rel="alternate" type="text/html" href="https://github.com/mengkuikun/DreamLedger/releases/tag/v1.0.0-beta.3"/>
+                <title>夢账 DreamLedger v1.0.0-beta.3</title>
+                <content type="html">&lt;p&gt;APK SHA-256: $sampleApkSha&lt;/p&gt;</content>
+              </entry>
+            </feed>
+        """.trimIndent()
+
+        val dtos = AppUpdateParser.parseReleasesAtom(atomXml)
+        assertEquals(1, dtos.size)
+        val selected = AppUpdateParser.selectLatestUpdate(
+            releases = dtos,
+            currentVersionName = "1.0.0-beta.2",
+            includePreReleases = true
+        )
+        assertNotNull(selected)
+        assertEquals("1.0.0-beta.3", selected!!.versionName)
+        assertTrue(selected.isPreRelease)
+        assertEquals("DreamLedger-v1.0.0-beta.3-release.apk", selected.apkFileName)
+        assertEquals(sampleApkSha, selected.expectedSha256)
+    }
+}

@@ -1,5 +1,6 @@
 package com.dreamledger.app.ui.screens.settings
 
+import com.dreamledger.app.BuildConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -9,8 +10,8 @@ class ChangelogRegistryTest {
     @Test
     fun releasesAreOrderedLatestFirstAndPopulated() {
         val releases = ChangelogRegistry.releases
-        assertTrue(releases.size >= 3)
-        assertEquals("v1.0.0-beta.2", releases.first().version)
+        assertTrue(releases.size >= 4)
+        assertEquals("v${BuildConfig.VERSION_NAME}", releases.first().version)
         releases.forEach { release ->
             assertTrue(release.version.startsWith("v"))
             assertTrue(release.summary.isNotBlank())

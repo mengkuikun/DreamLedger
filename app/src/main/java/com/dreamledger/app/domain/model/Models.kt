@@ -192,5 +192,8 @@ data class UserPreferences(
     val monthlyBudgetCents: Long = 0L,
     val privacyMaskEnabled: Boolean = false,
     val assetsWalletViewEnabled: Boolean = true,
-    val subPageTransitionStyle: SubPageTransitionStyle = SubPageTransitionStyle.KERNELSU_REVEAL
+    val subPageTransitionStyle: SubPageTransitionStyle = SubPageTransitionStyle.KERNELSU_REVEAL,
+    val autoCheckUpdatesEnabled: Boolean = true,
+    val receivePreReleaseUpdates: Boolean = false,
+    val ignoredUpdateVersion: String = ""
 )

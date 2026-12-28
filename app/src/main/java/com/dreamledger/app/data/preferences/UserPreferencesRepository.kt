@@ -6,16 +6,24 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.dreamledger.app.BuildConfig
 import com.dreamledger.app.domain.model.DreamColorSpec
 import com.dreamledger.app.domain.model.DreamPaletteStyle
 import com.dreamledger.app.domain.model.GlassMode
 import com.dreamledger.app.domain.model.SubPageTransitionStyle
 import com.dreamledger.app.domain.model.ThemeMode
 import com.dreamledger.app.domain.model.UserPreferences
+import com.dreamledger.app.domain.util.SemVer
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
+
+data class UpdateCheckCacheMeta(
+    val lastCheckedAtMs: Long = 0L,
+    val etag: String? = null
+)
 
 @Singleton
 class UserPreferencesRepository @Inject constructor(
@@ -40,7 +48,15 @@ class UserPreferencesRepository @Inject constructor(
         val ASSETS_WALLET_VIEW_ENABLED = booleanPreferencesKey("assets_wallet_view_enabled")
         val PREDICTIVE_BACK_ENABLED = booleanPreferencesKey("predictive_back_enabled")
         val SUBPAGE_TRANSITION_STYLE = stringPreferencesKey("subpage_transition_style")
+        val AUTO_CHECK_UPDATES_ENABLED = booleanPreferencesKey("auto_check_updates_enabled")
+        val RECEIVE_PRERELEASE_UPDATES = booleanPreferencesKey("receive_prerelease_updates")
+        val IGNORED_UPDATE_VERSION = stringPreferencesKey("ignored_update_version")
+        val UPDATE_LAST_CHECKED_AT_MS = longPreferencesKey("update_last_checked_at_ms")
+        val UPDATE_RELEASES_ETAG = stringPreferencesKey("update_releases_etag")
     }
+
+    private val defaultReceivePreReleases: Boolean
+        get() = SemVer.isPreReleaseVersion(BuildConfig.VERSION_NAME)
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data.map { prefs ->
         val rawThemeMode = prefs[Keys.THEME_MODE]
@@ -83,7 +99,10 @@ class UserPreferencesRepository @Inject constructor(
             monthlyBudgetCents = (prefs[Keys.MONTHLY_BUDGET_CENTS] ?: 0L).coerceAtLeast(0L),
             privacyMaskEnabled = prefs[Keys.PRIVACY_MASK_ENABLED] ?: false,
             assetsWalletViewEnabled = prefs[Keys.ASSETS_WALLET_VIEW_ENABLED] ?: true,
-            subPageTransitionStyle = transitionStyle
+            subPageTransitionStyle = transitionStyle,
+            autoCheckUpdatesEnabled = prefs[Keys.AUTO_CHECK_UPDATES_ENABLED] ?: true,
+            receivePreReleaseUpdates = prefs[Keys.RECEIVE_PRERELEASE_UPDATES] ?: defaultReceivePreReleases,
+            ignoredUpdateVersion = prefs[Keys.IGNORED_UPDATE_VERSION] ?: ""
         )
     }
 
@@ -155,6 +174,40 @@ class UserPreferencesRepository @Inject constructor(
         dataStore.edit {
             it[Keys.SUBPAGE_TRANSITION_STYLE] = style.name
             it[Keys.PREDICTIVE_BACK_ENABLED] = style != SubPageTransitionStyle.OFF
+        }
+    }
+
+    suspend fun setAutoCheckUpdatesEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.AUTO_CHECK_UPDATES_ENABLED] = enabled }
+    }
+
+    suspend fun setReceivePreReleaseUpdates(enabled: Boolean) {
+        dataStore.edit {
+            it[Keys.RECEIVE_PRERELEASE_UPDATES] = enabled
+            // Reset ETag & cooldown when channel changes so the next check fetches the new channel accurately
+            it.remove(Keys.UPDATE_RELEASES_ETAG)
+            it[Keys.UPDATE_LAST_CHECKED_AT_MS] = 0L
+        }
+    }
+
+    suspend fun setIgnoredUpdateVersion(versionName: String) {
+        dataStore.edit { it[Keys.IGNORED_UPDATE_VERSION] = versionName.trim() }
+    }
+
+    suspend fun getUpdateCheckCacheMeta(): UpdateCheckCacheMeta {
+        val prefs = dataStore.data.first()
+        return UpdateCheckCacheMeta(
+            lastCheckedAtMs = prefs[Keys.UPDATE_LAST_CHECKED_AT_MS] ?: 0L,
+            etag = prefs[Keys.UPDATE_RELEASES_ETAG]
+        )
+    }
+
+    suspend fun saveUpdateCheckCacheMeta(checkedAtMs: Long, etag: String?) {
+        dataStore.edit {
+            it[Keys.UPDATE_LAST_CHECKED_AT_MS] = checkedAtMs
+            if (!etag.isNullOrBlank()) {
+                it[Keys.UPDATE_RELEASES_ETAG] = etag
+            }
         }
     }
 }

@@ -1,0 +1,673 @@
+package com.dreamledger.app.data.update
+
+import android.content.Context
+import com.dreamledger.app.BuildConfig
+import com.dreamledger.app.core.logging.DreamLogger
+import com.dreamledger.app.domain.util.SemVer
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.xml.sax.Attributes
+import org.xml.sax.InputSource
+import org.xml.sax.helpers.DefaultHandler
+import java.io.File
+import java.io.IOException
+import java.io.StringReader
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import javax.inject.Inject
+import javax.inject.Singleton
+import javax.xml.parsers.SAXParserFactory
+import kotlin.coroutines.coroutineContext
+
+/**
+ * Pure Kotlin parser helpers for GitHub Releases payloads, Atom feed fallback, and SHA-256 verification.
+ */
+object AppUpdateParser {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+    }
+
+    private val SHA256_LINE_REGEX = Regex("""\b([0-9a-fA-F]{64})\b""")
+    private val RELEASE_NOTES_APK_SHA_REGEX = Regex(
+        pattern = """APK\s*SHA-256[^0-9a-fA-F]{0,20}([0-9a-fA-F]{64})""",
+        option = RegexOption.IGNORE_CASE
+    )
+    private val CERT_LINE_REGEX = Regex("""签名证书\s*SHA-256""", RegexOption.IGNORE_CASE)
+    private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
+
+    fun parseReleasesJson(rawJson: String): List<GitHubReleaseDto> {
+        if (rawJson.isBlank()) return emptyList()
+        return json.decodeFromString<List<GitHubReleaseDto>>(rawJson)
+    }
+
+    /**
+     * Parses GitHub's public `releases.atom` XML feed using standard JDK [SAXParserFactory]
+     * (XXE-disabled, JVM-testable) as a zero-quota fallback when shared proxy/VPN IPs hit
+     * GitHub REST API anonymous rate limits (HTTP 403/429).
+     */
+    fun parseReleasesAtom(xml: String): List<GitHubReleaseDto> {
+        if (xml.isBlank()) return emptyList()
+        val results = ArrayList<GitHubReleaseDto>()
+        val factory = SAXParserFactory.newInstance().apply {
+            isNamespaceAware = true
+            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+        }
+        val parser = factory.newSAXParser()
+        parser.parse(
+            InputSource(StringReader(xml)),
+            object : DefaultHandler() {
+                private var inEntry = false
+                private var currentTag = ""
+                private val textBuf = StringBuilder()
+
+                private var entryId = ""
+                private var entryTitle = ""
+                private var entryUpdated = ""
+                private var entryContent = ""
+                private var entryHtmlUrl = ""
+
+                override fun startElement(uri: String?, localName: String?, qName: String?, attributes: Attributes?) {
+                    val name = (localName?.takeIf { it.isNotEmpty() } ?: qName.orEmpty()).lowercase()
+                    if (name == "entry") {
+                        inEntry = true
+                        entryId = ""
+                        entryTitle = ""
+                        entryUpdated = ""
+                        entryContent = ""
+                        entryHtmlUrl = ""
+                    } else if (inEntry) {
+                        currentTag = name
+                        textBuf.setLength(0)
+                        if (name == "link" && attributes != null) {
+                            val href = attributes.getValue("href").orEmpty().trim()
+                            if (href.contains("/releases/tag/")) {
+                                entryHtmlUrl = href
+                            }
+                        }
+                    }
+                }
+
+                override fun characters(ch: CharArray?, start: Int, length: Int) {
+                    if (inEntry && ch != null && length > 0) {
+                        textBuf.append(ch, start, length)
+                    }
+                }
+
+                override fun endElement(uri: String?, localName: String?, qName: String?) {
+                    val name = (localName?.takeIf { it.isNotEmpty() } ?: qName.orEmpty()).lowercase()
+                    if (!inEntry) return
+                    when (name) {
+                        "id" -> entryId = textBuf.toString().trim()
+                        "title" -> entryTitle = textBuf.toString().trim()
+                        "updated" -> entryUpdated = textBuf.toString().trim()
+                        "content" -> entryContent = textBuf.toString().trim()
+                        "entry" -> {
+                            inEntry = false
+                            val tagFromUrl = entryHtmlUrl.substringAfter("/releases/tag/", "").substringBefore('?').trim()
+                            val tagFromId = entryId.substringAfterLast('/', "").trim()
+                            val tagName = tagFromUrl.ifBlank { tagFromId }
+                            if (tagName.isNotBlank()) {
+                                val normalizedNotes = decodeHtmlEntities(HTML_TAG_REGEX.replace(entryContent, " "))
+                                    .replace(Regex("""[ \t]{2,}"""), " ")
+                                    .replace(Regex("""\n{3,}"""), "\n\n")
+                                    .trim()
+                                val apkFileName = "DreamLedger-$tagName-release.apk"
+                                val downloadBase = "$REPO_WEB_URL/releases/download/$tagName"
+                                results.add(
+                                    GitHubReleaseDto(
+                                        tagName = tagName,
+                                        name = entryTitle.ifBlank { "夢账 DreamLedger $tagName" },
+                                        body = normalizedNotes,
+                                        draft = false,
+                                        prerelease = SemVer.isPreReleaseVersion(tagName),
+                                        publishedAt = entryUpdated,
+                                        htmlUrl = entryHtmlUrl.ifBlank { "$REPO_WEB_URL/releases/tag/$tagName" },
+                                        assets = listOf(
+                                            GitHubReleaseAssetDto(
+                                                name = apkFileName,
+                                                size = 0L,
+                                                browserDownloadUrl = "$downloadBase/$apkFileName"
+                                            ),
+                                            GitHubReleaseAssetDto(
+                                                name = "SHA256SUMS.txt",
+                                                size = 0L,
+                                                browserDownloadUrl = "$downloadBase/SHA256SUMS.txt"
+                                            )
+                                        )
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    currentTag = ""
+                    textBuf.setLength(0)
+                }
+            }
+        )
+        return results
+    }
+
+    private fun decodeHtmlEntities(input: String): String = input
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+
+    /**
+     * Selects the highest SemVer release strictly newer than [currentVersionName].
+     * Draft releases and unparseable tags are skipped safely.
+     */
+    fun selectLatestUpdate(
+        releases: List<GitHubReleaseDto>,
+        currentVersionName: String,
+        includePreReleases: Boolean
+    ): AppUpdateRelease? {
+        val currentSemVer = SemVer.parse(currentVersionName) ?: return null
+
+        var bestPair: Pair<SemVer, GitHubReleaseDto>? = null
+        for (dto in releases) {
+            if (dto.draft) continue
+            val semVer = SemVer.parse(dto.tagName) ?: continue
+            val effectivePreRelease = dto.prerelease || semVer.isPreRelease
+            if (effectivePreRelease && !includePreReleases) continue
+            if (semVer <= currentSemVer) continue
+
+            val existing = bestPair
+            if (existing == null || semVer > existing.first) {
+                bestPair = semVer to dto
+            }
+        }
+
+        val (bestSemVer, bestDto) = bestPair ?: return null
+        val apkAsset = pickApkAsset(bestDto.assets)
+        val shaAsset = bestDto.assets.firstOrNull { asset ->
+            asset.name.equals("SHA256SUMS.txt", ignoreCase = true) ||
+                asset.name.endsWith(".sha256", ignoreCase = true) ||
+                asset.name.endsWith(".sha256.txt", ignoreCase = true)
+        }
+        val notesSha = extractApkSha256FromNotes(bestDto.body)
+
+        return AppUpdateRelease(
+            versionName = bestSemVer.normalizedString,
+            tagName = bestDto.tagName.ifBlank { "v${bestSemVer.normalizedString}" },
+            title = bestDto.name.ifBlank { "夢账 DreamLedger v${bestSemVer.normalizedString}" },
+            releaseNotes = bestDto.body.trim(),
+            publishedDate = formatPublishedDate(bestDto.publishedAt),
+            isPreRelease = bestDto.prerelease || bestSemVer.isPreRelease,
+            htmlUrl = bestDto.htmlUrl.ifBlank { RELEASES_WEB_URL },
+            apkDownloadUrl = apkAsset?.browserDownloadUrl?.takeIf { it.isNotBlank() },
+            apkFileName = apkAsset?.name?.takeIf { it.isNotBlank() },
+            apkSizeBytes = apkAsset?.size ?: 0L,
+            sha256AssetUrl = shaAsset?.browserDownloadUrl?.takeIf { it.isNotBlank() },
+            expectedSha256 = notesSha
+        )
+    }
+
+    /**
+     * Parses `SHA256SUMS.txt` content (`<64-hex>  <filename>`) matching [targetFileName] if provided.
+     */
+    fun extractSha256FromChecksumFile(content: String, targetFileName: String?): String? {
+        if (content.isBlank()) return null
+        val lines = content.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        if (!targetFileName.isNullOrBlank()) {
+            val matchedLine = lines.firstOrNull { line ->
+                line.contains(targetFileName, ignoreCase = true)
+            }
+            if (matchedLine != null) {
+                val hex = SHA256_LINE_REGEX.find(matchedLine)?.groupValues?.get(1)
+                if (hex != null) return hex.lowercase()
+            }
+        }
+        return lines.firstNotNullOfOrNull { line ->
+            SHA256_LINE_REGEX.find(line)?.groupValues?.get(1)?.lowercase()
+        }
+    }
+
+    /**
+     * Extracts APK SHA-256 from GitHub release notes while avoiding signing certificate fingerprints.
+     */
+    fun extractApkSha256FromNotes(notes: String): String? {
+        if (notes.isBlank()) return null
+        RELEASE_NOTES_APK_SHA_REGEX.find(notes)?.groupValues?.get(1)?.let {
+            return it.lowercase()
+        }
+        for (line in notes.lineSequence()) {
+            if (CERT_LINE_REGEX.containsMatchIn(line)) continue
+            if (line.contains("SHA-256", ignoreCase = true) || line.contains("SHA256", ignoreCase = true)) {
+                SHA256_LINE_REGEX.find(line)?.groupValues?.get(1)?.let {
+                    return it.lowercase()
+                }
+            }
+        }
+        return null
+    }
+
+    fun formatFileSize(bytes: Long): String {
+        if (bytes <= 0L) return "未知大小"
+        val kb = bytes / 1024.0
+        if (kb < 1024.0) return String.format(java.util.Locale.US, "%.0f KB", kb)
+        val mb = kb / 1024.0
+        return String.format(java.util.Locale.US, "%.2f MB", mb)
+    }
+
+    fun formatPublishedDate(isoTimestamp: String): String {
+        val trimmed = isoTimestamp.trim()
+        return if (trimmed.length >= 10) trimmed.substring(0, 10) else trimmed
+    }
+
+    fun sanitizeApkFileName(rawName: String?, fallbackVersion: String): String {
+        val candidate = rawName?.trim()?.takeIf { it.endsWith(".apk", ignoreCase = true) }
+            ?: "DreamLedger-v$fallbackVersion-release.apk"
+        return candidate.replace(Regex("""[^A-Za-z0-9._-]"""), "_")
+    }
+
+    private fun pickApkAsset(assets: List<GitHubReleaseAssetDto>): GitHubReleaseAssetDto? {
+        val apks = assets.filter {
+            it.name.endsWith(".apk", ignoreCase = true) && it.browserDownloadUrl.isNotBlank()
+        }
+        if (apks.isEmpty()) return null
+        return apks.firstOrNull { it.name.contains("release", ignoreCase = true) }
+            ?: apks.firstOrNull { !it.name.contains("debug", ignoreCase = true) }
+            ?: apks.first()
+    }
+
+    const val REPO_WEB_URL = "https://github.com/mengkuikun/DreamLedger"
+    const val RELEASES_API_URL = "https://api.github.com/repos/mengkuikun/DreamLedger/releases?per_page=15"
+    const val RELEASES_ATOM_URL = "$REPO_WEB_URL/releases.atom"
+    const val RELEASES_WEB_URL = "$REPO_WEB_URL/releases"
+}
+
+@Singleton
+class AppUpdateRepository @Inject constructor(
+    @ApplicationContext private val context: Context
+) {
+    private val apiClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    private val downloadClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    private val userAgent: String
+        get() = "DreamLedger/${BuildConfig.VERSION_NAME} (Android)"
+
+    suspend fun checkForUpdates(
+        currentVersionName: String = BuildConfig.VERSION_NAME,
+        includePreReleases: Boolean,
+        cachedEtag: String? = null,
+        useConditionalEtag: Boolean = false
+    ): UpdateCheckResult = withContext(Dispatchers.IO) {
+        val startMs = System.currentTimeMillis()
+        try {
+            val reqBuilder = Request.Builder()
+                .url(AppUpdateParser.RELEASES_API_URL)
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .header("User-Agent", userAgent)
+                .get()
+
+            if (useConditionalEtag && !cachedEtag.isNullOrBlank()) {
+                reqBuilder.header("If-None-Match", cachedEtag)
+            }
+
+            apiClient.newCall(reqBuilder.build()).execute().use { response ->
+                val elapsed = System.currentTimeMillis() - startMs
+                val newEtag = response.header("ETag")
+
+                if (response.code == 304) {
+                    DreamLogger.i("Update", "GitHub Releases 304 Not Modified (${elapsed}ms)")
+                    return@withContext UpdateCheckResult.NotModified
+                }
+
+                if (response.code == 404) {
+                    DreamLogger.w("Update", "GitHub Releases 404 (${elapsed}ms) - repository may be private")
+                    return@withContext UpdateCheckResult.Error(
+                        message = "暂无法访问更新源（404）：仓库尚未公开或尚无公开版本，仓库公开后将自动生效。",
+                        kind = UpdateErrorKind.PRIVATE_OR_NOT_FOUND
+                    )
+                }
+
+                if (response.code == 403 || response.code == 429) {
+                    DreamLogger.w("Update", "GitHub REST API rate limited HTTP ${response.code} (${elapsed}ms), trying releases.atom fallback")
+                    val fallback = checkViaAtomFallback(
+                        currentVersionName = currentVersionName,
+                        includePreReleases = includePreReleases,
+                        originalStatusCode = response.code
+                    )
+                    if (fallback != null) return@withContext fallback
+                    return@withContext UpdateCheckResult.Error(
+                        message = "当前网络请求 GitHub API 过于频繁（HTTP ${response.code}），请稍后再试或直接前往发布页查看。",
+                        kind = UpdateErrorKind.RATE_LIMITED
+                    )
+                }
+
+                if (!response.isSuccessful) {
+                    DreamLogger.w("Update", "GitHub Releases HTTP ${response.code} (${elapsed}ms)")
+                    return@withContext UpdateCheckResult.Error(
+                        message = "检查更新失败（HTTP ${response.code}），请稍后重试。",
+                        kind = UpdateErrorKind.UNKNOWN
+                    )
+                }
+
+                val body = response.body.string()
+                val releases = AppUpdateParser.parseReleasesJson(body)
+                return@withContext buildCheckResult(
+                    releases = releases,
+                    currentVersionName = currentVersionName,
+                    includePreReleases = includePreReleases,
+                    newEtag = newEtag,
+                    elapsedMs = elapsed,
+                    source = "REST API"
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: UnknownHostException) {
+            DreamLogger.w("Update", "Network unreachable during update check", e)
+            UpdateCheckResult.Error(
+                message = "无法连接到 GitHub，请检查网络连接或稍后再试。",
+                kind = UpdateErrorKind.NETWORK
+            )
+        } catch (e: SocketTimeoutException) {
+            DreamLogger.w("Update", "Timeout during update check", e)
+            UpdateCheckResult.Error(
+                message = "连接 GitHub 超时，请检查网络环境或稍后重试。",
+                kind = UpdateErrorKind.NETWORK
+            )
+        } catch (e: IOException) {
+            DreamLogger.w("Update", "IO failure during update check", e)
+            UpdateCheckResult.Error(
+                message = "网络请求失败：${e.message ?: "请检查网络连接"}",
+                kind = UpdateErrorKind.NETWORK
+            )
+        } catch (e: Exception) {
+            DreamLogger.e("Update", "Unexpected failure during update check", e)
+            UpdateCheckResult.Error(
+                message = "检查更新时发生异常：${e.message ?: "解析失败"}",
+                kind = UpdateErrorKind.UNKNOWN
+            )
+        }
+    }
+
+    private fun checkViaAtomFallback(
+        currentVersionName: String,
+        includePreReleases: Boolean,
+        originalStatusCode: Int
+    ): UpdateCheckResult? = runCatching {
+        val startMs = System.currentTimeMillis()
+        val req = Request.Builder()
+            .url(AppUpdateParser.RELEASES_ATOM_URL)
+            .header("Accept", "application/atom+xml, application/xml, text/xml")
+            .header("User-Agent", userAgent)
+            .get()
+            .build()
+        apiClient.newCall(req).execute().use { resp ->
+            val elapsed = System.currentTimeMillis() - startMs
+            if (resp.code == 404) {
+                DreamLogger.w("Update", "releases.atom returned 404 after API $originalStatusCode (${elapsed}ms)")
+                return@runCatching UpdateCheckResult.Error(
+                    message = "暂无法访问更新源（仓库尚未公开或尚无公开版本），仓库公开后将自动生效。",
+                    kind = UpdateErrorKind.PRIVATE_OR_NOT_FOUND
+                )
+            }
+            if (!resp.isSuccessful) return@runCatching null
+            val xml = resp.body.string()
+            val releases = AppUpdateParser.parseReleasesAtom(xml)
+            buildCheckResult(
+                releases = releases,
+                currentVersionName = currentVersionName,
+                includePreReleases = includePreReleases,
+                newEtag = null,
+                elapsedMs = elapsed,
+                source = "releases.atom"
+            )
+        }
+    }.getOrNull()
+
+    private fun buildCheckResult(
+        releases: List<GitHubReleaseDto>,
+        currentVersionName: String,
+        includePreReleases: Boolean,
+        newEtag: String?,
+        elapsedMs: Long,
+        source: String
+    ): UpdateCheckResult {
+        var latest = AppUpdateParser.selectLatestUpdate(
+            releases = releases,
+            currentVersionName = currentVersionName,
+            includePreReleases = includePreReleases
+        )
+
+        if (latest != null && latest.expectedSha256.isNullOrBlank() && !latest.sha256AssetUrl.isNullOrBlank()) {
+            val fetchedSha = fetchSha256FromAsset(
+                url = latest.sha256AssetUrl,
+                targetFileName = latest.apkFileName
+            )
+            if (!fetchedSha.isNullOrBlank()) {
+                latest = latest.copy(expectedSha256 = fetchedSha)
+            }
+        }
+
+        return if (latest != null) {
+            DreamLogger.i(
+                "Update",
+                "Update available via $source: v${latest.versionName} (current v$currentVersionName, pre=${latest.isPreRelease}, ${elapsedMs}ms)",
+                alwaysRecord = true
+            )
+            UpdateCheckResult.UpdateAvailable(release = latest, etag = newEtag)
+        } else {
+            DreamLogger.i(
+                "Update",
+                "Already up to date via $source: v$currentVersionName (pre=$includePreReleases, ${elapsedMs}ms)"
+            )
+            UpdateCheckResult.UpToDate(currentVersion = currentVersionName, etag = newEtag)
+        }
+    }
+
+    /**
+     * Streams the APK into `cacheDir/updates/`, computes SHA-256 on the fly, strictly verifies
+     * against [AppUpdateRelease.expectedSha256] (if available, also fetching `SHA256SUMS.txt` if needed),
+     * and cleans up stale cached APKs.
+     */
+    suspend fun downloadAndVerifyApk(
+        release: AppUpdateRelease,
+        onProgress: (ApkDownloadProgress) -> Unit
+    ): Result<ApkDownloadOutcome> = withContext(Dispatchers.IO) {
+        val downloadUrl = release.apkDownloadUrl
+            ?: return@withContext Result.failure(IOException("该版本未提供可直接下载的 APK 安装包"))
+
+        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val fileName = AppUpdateParser.sanitizeApkFileName(release.apkFileName, release.versionName)
+        val targetFile = File(updatesDir, fileName)
+        val tempFile = File(updatesDir, "$fileName.part")
+
+        try {
+            // Ensure expected SHA-256 is fetched before finishing verification if asset URL exists
+            val expectedSha = release.expectedSha256?.takeIf { it.isNotBlank() }
+                ?: release.sha256AssetUrl?.let { fetchSha256FromAsset(it, release.apkFileName) }
+
+            // Reuse already downloaded valid APK if present and matching expected SHA-256
+            if (targetFile.isFile && targetFile.length() > 0L && !expectedSha.isNullOrBlank()) {
+                onProgress(
+                    ApkDownloadProgress(
+                        downloadedBytes = targetFile.length(),
+                        totalBytes = targetFile.length(),
+                        phase = ApkDownloadPhase.VERIFYING
+                    )
+                )
+                val existingSha = computeFileSha256(targetFile)
+                if (existingSha.equals(expectedSha, ignoreCase = true)) {
+                    DreamLogger.i("Update", "Reusing verified cached APK ${targetFile.name}", alwaysRecord = true)
+                    return@withContext Result.success(
+                        ApkDownloadOutcome(
+                            apkFile = targetFile,
+                            actualSha256 = existingSha,
+                            sha256Verified = true
+                        )
+                    )
+                }
+            }
+
+            if (tempFile.exists()) tempFile.delete()
+
+            val request = Request.Builder()
+                .url(downloadUrl)
+                .header("User-Agent", userAgent)
+                .get()
+                .build()
+
+            downloadClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IOException("下载安装包失败（HTTP ${response.code}）")
+                }
+
+                val body = response.body
+                val contentLength = body.contentLength().takeIf { it > 0L } ?: release.apkSizeBytes
+                val digest = MessageDigest.getInstance("SHA-256")
+                var downloaded = 0L
+                var lastReportMs = 0L
+
+                onProgress(
+                    ApkDownloadProgress(
+                        downloadedBytes = 0L,
+                        totalBytes = contentLength,
+                        phase = ApkDownloadPhase.DOWNLOADING
+                    )
+                )
+
+                body.byteStream().use { input ->
+                    tempFile.outputStream().use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            digest.update(buffer, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportMs >= 80L || (contentLength > 0L && downloaded >= contentLength)) {
+                                lastReportMs = now
+                                onProgress(
+                                    ApkDownloadProgress(
+                                        downloadedBytes = downloaded,
+                                        totalBytes = contentLength,
+                                        phase = ApkDownloadPhase.DOWNLOADING
+                                    )
+                                )
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+
+                onProgress(
+                    ApkDownloadProgress(
+                        downloadedBytes = downloaded,
+                        totalBytes = if (contentLength > 0L) contentLength else downloaded,
+                        phase = ApkDownloadPhase.VERIFYING
+                    )
+                )
+
+                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                val verified = if (!expectedSha.isNullOrBlank()) {
+                    if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                        tempFile.delete()
+                        DreamLogger.e(
+                            "Update",
+                            "APK SHA-256 mismatch! expected=$expectedSha actual=$actualSha"
+                        )
+                        throw SecurityException("安装包 SHA-256 校验失败，文件可能已损坏或不完整，已自动拦截安装。")
+                    }
+                    true
+                } else {
+                    false
+                }
+
+                // Clean up older cached APKs and move verified temp file into place
+                updatesDir.listFiles()?.forEach { file ->
+                    if (file.name != tempFile.name && file.name != targetFile.name) {
+                        runCatching { file.delete() }
+                    }
+                }
+                if (targetFile.exists()) targetFile.delete()
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.copyTo(targetFile, overwrite = true)
+                    tempFile.delete()
+                }
+
+                DreamLogger.i(
+                    "Update",
+                    "Downloaded APK ${targetFile.name} ($downloaded bytes, sha256Verified=$verified)",
+                    alwaysRecord = true
+                )
+
+                Result.success(
+                    ApkDownloadOutcome(
+                        apkFile = targetFile,
+                        actualSha256 = actualSha,
+                        sha256Verified = verified
+                    )
+                )
+            }
+        } catch (e: CancellationException) {
+            runCatching { tempFile.delete() }
+            throw e
+        } catch (e: Exception) {
+            runCatching { tempFile.delete() }
+            DreamLogger.e("Update", "APK download/verify failed", e)
+            Result.failure(e)
+        }
+    }
+
+    private fun fetchSha256FromAsset(url: String, targetFileName: String?): String? = runCatching {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", userAgent)
+            .get()
+            .build()
+        apiClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@runCatching null
+            val text = response.body.string()
+            AppUpdateParser.extractSha256FromChecksumFile(text, targetFileName)
+        }
+    }.getOrNull()
+
+    private fun computeFileSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n == -1) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+}

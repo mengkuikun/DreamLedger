@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Style A (24dp Rounded Filled): schedule -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="960"
+    android:viewportHeight="960">
+    <group android:translateY="960">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M480-100A380 380 0 1 1 480-860A380 380 0 1 1 480-100ZM480-690Q464-690 453-679T442-652V-476Q442-462 451-451L577-325Q588-314 604-314T631-325Q642-336 642-352T631-379L518-492V-652Q518-668 507-679T480-690Z" />
+    </group>
+</vector>

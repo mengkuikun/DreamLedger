@@ -18,9 +18,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.maxLengthTrim
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +53,7 @@ import com.dreamledger.app.ui.theme.LocalDreamColors
 import com.dreamledger.app.ui.util.dreamScrollEndHaptic
 import com.kyant.shapes.Capsule
 import com.kyant.shapes.RoundedRectangle
+import kotlinx.coroutines.flow.distinctUntilChanged
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
@@ -76,8 +85,29 @@ fun QuickNaturalBillSheet(
     val dreamColors = LocalDreamColors.current
     val haptic = LocalHapticFeedback.current
 
-    val rawText = batchState.rawText
+    val inputState = rememberTextFieldState(initialText = batchState.rawText)
     val activeBills = batchState.bills
+
+    // One-way sync: TextFieldState -> ViewModel (never overwrites active IME composing buffer!)
+    LaunchedEffect(inputState) {
+        snapshotFlow { inputState.text.toString() }
+            .distinctUntilChanged()
+            .collect { text ->
+                if (text != viewModel.naturalBatchState.value.rawText) {
+                    viewModel.updateNaturalInput(text)
+                }
+            }
+    }
+
+    // Only sync from ViewModel -> TextFieldState when sheet re-opens after an external clear/save
+    LaunchedEffect(show) {
+        if (show) {
+            val externalText = viewModel.naturalBatchState.value.rawText
+            if (inputState.text.toString() != externalText) {
+                inputState.setTextAndPlaceCursorAtEnd(externalText)
+            }
+        }
+    }
 
     val exampleChips = remember {
         listOf(
@@ -102,117 +132,142 @@ fun QuickNaturalBillSheet(
                 .padding(bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = "直接输入日常口语，支持一句话连续记多笔，自动识别时间、金额、分类与账户。",
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                fontSize = 12.sp
-            )
+            // Flexible upper container ensures bottom action buttons ALWAYS keep full 46dp height
+            // even with 3+ parsed bills while the soft keyboard is open.
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "直接输入日常口语，支持一句话连续记多笔，自动识别时间、金额、分类与账户。",
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    fontSize = 12.sp
+                )
 
-            // Quick example chips
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(exampleChips) { sample ->
-                    Box(
-                        modifier = Modifier
-                            .clip(Capsule())
-                            .background(dreamColors.accentBlue.copy(alpha = 0.12f))
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                viewModel.updateNaturalInput(sample)
-                            }
-                            .padding(horizontal = 11.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = sample,
-                            color = dreamColors.accentBlue,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
-            }
-
-            TextField(
-                value = rawText,
-                onValueChange = viewModel::updateNaturalInput,
-                label = "试试说：昨天中午微信吃面28，下午咖啡18.5",
-                useLabelAsPlaceholder = true,
-                singleLine = false,
-                minLines = 2,
-                maxLines = 4,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            // Live structured preview list
-            if (activeBills.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "已识别 ${activeBills.size} 笔账单（点击单笔可微调）",
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    val totalExpense = activeBills
-                        .filter { it.type == TransactionType.EXPENSE }
-                        .sumOf { it.amountCents }
-                    if (totalExpense > 0L) {
-                        Text(
-                            text = "支出小计 ${MoneyFormatter.formatCents(totalExpense, editorState.currencySymbol)}",
-                            color = dreamColors.expense,
-                            style = TextStyle(
+                // Quick example chips
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(exampleChips) { sample ->
+                        Box(
+                            modifier = Modifier
+                                .clip(Capsule())
+                                .background(dreamColors.accentBlue.copy(alpha = 0.12f))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    inputState.setTextAndPlaceCursorAtEnd(sample)
+                                }
+                                .padding(horizontal = 11.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = sample,
+                                color = dreamColors.accentBlue,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                fontFeatureSettings = "tnum"
-                            )
-                        )
-                    }
-                }
-
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 220.dp)
-                        .clip(RoundedRectangle(16.dp))
-                        .background(MiuixTheme.colorScheme.surface)
-                        .dreamScrollEndHaptic()
-                ) {
-                    items(items = activeBills, key = { it.id }) { bill ->
-                        ParsedBillPreviewRow(
-                            bill = bill,
-                            currencySymbol = editorState.currencySymbol,
-                            onEdit = { onEditParsedItem(bill) },
-                            onRemove = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                viewModel.removeNaturalBatchItem(bill.id)
-                            }
-                        )
-                        if (bill.id != activeBills.last().id) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(start = 64.dp, end = 14.dp),
-                                thickness = 0.5.dp,
-                                color = MiuixTheme.colorScheme.dividerLine
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
                 }
-            } else {
-                val errMsg = batchState.errorMessage
-                if (rawText.isNotBlank() && errMsg != null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedRectangle(14.dp))
-                            .background(dreamColors.expenseContainer)
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+
+                TextField(
+                    state = inputState,
+                    label = "试试说：昨天中午微信吃面28，下午咖啡18.5",
+                    useLabelAsPlaceholder = true,
+                    inputTransformation = InputTransformation.maxLengthTrim(300),
+                    lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 2, maxHeightInLines = 4),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // Live structured preview list
+                if (activeBills.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = errMsg,
-                            color = dreamColors.expense,
-                            fontSize = 12.sp
+                            text = "已识别 ${activeBills.size} 笔账单（点击单笔可微调）",
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
                         )
+                        val totalExpense = activeBills
+                            .filter { it.type == TransactionType.EXPENSE }
+                            .sumOf { it.amountCents }
+                        if (totalExpense > 0L) {
+                            Text(
+                                text = "支出小计 ${MoneyFormatter.formatCents(totalExpense, editorState.currencySymbol)}",
+                                color = dreamColors.expense,
+                                style = TextStyle(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum"
+                                )
+                            )
+                        }
+                    }
+
+                    batchState.warningMessage?.let { warn ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedRectangle(12.dp))
+                                .background(Color(0xFFF59E0B).copy(alpha = 0.14f))
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = warn,
+                                color = Color(0xFFD97706),
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp
+                            )
+                        }
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .heightIn(max = 220.dp)
+                            .clip(RoundedRectangle(16.dp))
+                            .background(MiuixTheme.colorScheme.surface)
+                            .dreamScrollEndHaptic()
+                    ) {
+                        items(items = activeBills, key = { it.id }) { bill ->
+                            ParsedBillPreviewRow(
+                                bill = bill,
+                                currencySymbol = editorState.currencySymbol,
+                                onEdit = { onEditParsedItem(bill) },
+                                onRemove = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.removeNaturalBatchItem(bill.id)
+                                }
+                            )
+                            if (bill.id != activeBills.last().id) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 64.dp, end = 14.dp),
+                                    thickness = 0.5.dp,
+                                    color = MiuixTheme.colorScheme.dividerLine
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val errMsg = batchState.errorMessage
+                    if (inputState.text.isNotBlank() && errMsg != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedRectangle(14.dp))
+                                .background(dreamColors.expenseContainer)
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = errMsg,
+                                color = dreamColors.expense,
+                                fontSize = 12.sp
+                            )
+                        }
                     }
                 }
             }
@@ -225,9 +280,14 @@ fun QuickNaturalBillSheet(
             ) {
                 TextButton(
                     text = "清空",
-                    enabled = rawText.isNotEmpty(),
-                    onClick = viewModel::clearNaturalBatch,
-                    modifier = Modifier.weight(0.9f)
+                    enabled = inputState.text.isNotEmpty(),
+                    onClick = {
+                        inputState.clearText()
+                        viewModel.clearNaturalBatch()
+                    },
+                    modifier = Modifier
+                        .weight(0.9f)
+                        .heightIn(min = 46.dp)
                 )
                 TextButton(
                     text = if (activeBills.size > 1) "一键入账（${activeBills.size} 笔）" else "确认入账",
@@ -236,10 +296,13 @@ fun QuickNaturalBillSheet(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         viewModel.saveNaturalBatch(activeBills) {
+                            inputState.clearText()
                             onDismiss()
                         }
                     },
-                    modifier = Modifier.weight(1.6f)
+                    modifier = Modifier
+                        .weight(1.6f)
+                        .heightIn(min = 46.dp)
                 )
             }
         }

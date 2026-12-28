@@ -95,16 +95,27 @@ internal fun WebDavSyncDialog(
     onRestoreFile: (WebDavBackupFile) -> Unit
 ) {
     val dreamColors = LocalDreamColors.current
-    var serverUrl by remember(show, state.config.serverUrl) { mutableStateOf(state.config.serverUrl) }
-    var remoteDir by remember(show, state.config.remoteDir) { mutableStateOf(state.config.remoteDir.ifBlank { "DreamLedger" }) }
-    var username by remember(show, state.config.username) { mutableStateOf(state.config.username) }
+    val serverUrlState = rememberTextFieldState(initialText = state.config.serverUrl)
+    val remoteDirState = rememberTextFieldState(initialText = state.config.remoteDir.ifBlank { "DreamLedger" })
+    val usernameState = rememberTextFieldState(initialText = state.config.username)
     val passwordState = rememberTextFieldState(initialText = state.config.password)
     var showPassword by remember(show) { mutableStateOf(false) }
-    var pendingRestore by remember { mutableStateOf<WebDavBackupFile?>(null) }
 
-    LaunchedEffect(show, state.config.password) {
-        if (show && passwordState.text.toString() != state.config.password) {
-            passwordState.setTextAndPlaceCursorAtEnd(state.config.password)
+    LaunchedEffect(show, state.config) {
+        if (show) {
+            if (serverUrlState.text.toString() != state.config.serverUrl) {
+                serverUrlState.setTextAndPlaceCursorAtEnd(state.config.serverUrl)
+            }
+            val resolvedDir = state.config.remoteDir.ifBlank { "DreamLedger" }
+            if (remoteDirState.text.toString() != resolvedDir) {
+                remoteDirState.setTextAndPlaceCursorAtEnd(resolvedDir)
+            }
+            if (usernameState.text.toString() != state.config.username) {
+                usernameState.setTextAndPlaceCursorAtEnd(state.config.username)
+            }
+            if (passwordState.text.toString() != state.config.password) {
+                passwordState.setTextAndPlaceCursorAtEnd(state.config.password)
+            }
         }
     }
 
@@ -138,40 +149,37 @@ internal fun WebDavSyncDialog(
                 ) {
                     PresetChip(
                         label = "坚果云",
-                        onClick = { serverUrl = "https://dav.jianguoyun.com/dav/" }
+                        onClick = { serverUrlState.setTextAndPlaceCursorAtEnd("https://dav.jianguoyun.com/dav/") }
                     )
                     PresetChip(
                         label = "InfiniCLOUD",
-                        onClick = { serverUrl = "https://yaene.infini-cloud.net/dav/" }
+                        onClick = { serverUrlState.setTextAndPlaceCursorAtEnd("https://yaene.infini-cloud.net/dav/") }
                     )
                     PresetChip(
                         label = "默认目录",
-                        onClick = { remoteDir = "DreamLedger" }
+                        onClick = { remoteDirState.setTextAndPlaceCursorAtEnd("DreamLedger") }
                     )
                 }
 
                 TextField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
+                    state = serverUrlState,
                     label = "服务器地址（如 https://dav.jianguoyun.com/dav/）",
                     useLabelAsPlaceholder = true,
-                    singleLine = true,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     modifier = Modifier.fillMaxWidth()
                 )
                 TextField(
-                    value = remoteDir,
-                    onValueChange = { remoteDir = it },
+                    state = remoteDirState,
                     label = "远端文件夹（默认 DreamLedger）",
                     useLabelAsPlaceholder = true,
-                    singleLine = true,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     modifier = Modifier.fillMaxWidth()
                 )
                 TextField(
-                    value = username,
-                    onValueChange = { username = it },
+                    state = usernameState,
                     label = "账号 / 邮箱",
                     useLabelAsPlaceholder = true,
-                    singleLine = true,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(
@@ -238,14 +246,28 @@ internal fun WebDavSyncDialog(
                     TextButton(
                         text = if (state.isBusy) "处理中..." else "保存并测试",
                         enabled = !state.isBusy,
-                        onClick = { onSaveAndTest(serverUrl, remoteDir, username, passwordState.text.toString()) },
+                        onClick = {
+                            onSaveAndTest(
+                                serverUrlState.text.toString(),
+                                remoteDirState.text.toString(),
+                                usernameState.text.toString(),
+                                passwordState.text.toString()
+                            )
+                        },
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(
                         text = "立即上传",
                         enabled = !state.isBusy,
                         colors = ButtonDefaults.textButtonColorsPrimary(),
-                        onClick = { onUploadNow(serverUrl, remoteDir, username, passwordState.text.toString()) },
+                        onClick = {
+                            onUploadNow(
+                                serverUrlState.text.toString(),
+                                remoteDirState.text.toString(),
+                                usernameState.text.toString(),
+                                passwordState.text.toString()
+                            )
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -300,7 +322,7 @@ internal fun WebDavSyncDialog(
                                     .fillMaxWidth()
                                     .clip(RoundedRectangle(12.dp))
                                     .background(MiuixTheme.colorScheme.surface)
-                                    .clickable(enabled = !state.isBusy) { pendingRestore = file }
+                                    .clickable(enabled = !state.isBusy) { onRestoreFile(file) }
                                     .padding(horizontal = 12.dp, vertical = 9.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
@@ -328,7 +350,7 @@ internal fun WebDavSyncDialog(
                                     )
                                 }
                                 Text(
-                                    text = "恢复",
+                                    text = "预览恢复",
                                     color = dreamColors.accentBlue,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -346,35 +368,6 @@ internal fun WebDavSyncDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 46.dp)
-            )
-        }
-    }
-
-    val restoreTarget = pendingRestore
-    OverlayDialog(
-        show = restoreTarget != null,
-        title = "确认从云端备份恢复？",
-        summary = "将用「${restoreTarget?.fileName.orEmpty()}」覆盖本地账本，恢复前会自动保存一份本地回滚快照。",
-        onDismissRequest = { pendingRestore = null }
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            TextButton(
-                text = "取消",
-                onClick = { pendingRestore = null },
-                modifier = Modifier.weight(1f)
-            )
-            TextButton(
-                text = "确认恢复",
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                onClick = {
-                    val target = restoreTarget
-                    pendingRestore = null
-                    if (target != null) onRestoreFile(target)
-                },
-                modifier = Modifier.weight(1f)
             )
         }
     }

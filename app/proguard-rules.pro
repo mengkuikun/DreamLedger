@@ -16,6 +16,13 @@
 -keepclasseswithmembers class com.dreamledger.app.data.backup.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep,includedescriptorclasses class com.dreamledger.app.data.update.**$$serializer { *; }
+-keepclassmembers class com.dreamledger.app.data.update.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.dreamledger.app.data.update.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 
 # Room entities
 -keep class com.dreamledger.app.data.local.entity.** { *; }

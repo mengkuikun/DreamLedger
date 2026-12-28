@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Style A (24dp Rounded Filled): rocket_launch -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="960"
+    android:viewportHeight="960">
+    <group android:translateY="960">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M480-872Q500-872 516-858Q600-780 634-656Q650-596 650-520V-438L738-358Q760-338 760-308V-226Q760-204 742-194T704-196L626-244H334L256-196Q236-184 218-194T200-226V-308Q200-338 222-358L310-438V-520Q310-596 326-656Q360-780 444-858Q460-872 480-872ZM480-628A68 68 0 1 0 480-492A68 68 0 1 0 480-628ZM414-200H546Q560-200 564-187T556-164L504-100Q494-88 480-88T456-100L404-164Q394-176 398-188T414-200Z" />
+    </group>
+</vector>

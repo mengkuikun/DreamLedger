@@ -1,6 +1,5 @@
 package com.dreamledger.app.data.backup
 
-import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
@@ -8,13 +7,9 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.dreamledger.app.core.logging.DreamLogger
 import com.dreamledger.app.core.security.KeystoreCrypto
-import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.withContext
-import java.io.File
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import javax.inject.Inject
@@ -22,7 +17,6 @@ import javax.inject.Singleton
 
 @Singleton
 class WebDavBackupRepository @Inject constructor(
-    @param:ApplicationContext private val context: Context,
     private val dataStore: DataStore<Preferences>,
     private val crypto: KeystoreCrypto,
     private val webDavClient: WebDavClient,
@@ -90,29 +84,40 @@ class WebDavBackupRepository @Inject constructor(
     }
 
     /**
-     * Downloads and validates a remote backup JSON, saves a local pre-restore safety snapshot,
-     * and then atomically restores the Room database.
+     * Downloads a remote WebDAV backup and inspects it against the current local ledger
+     * so the user can review counts/warnings before confirming replacement.
      */
-    suspend fun restoreFromRemote(file: WebDavBackupFile): Int {
+    suspend fun inspectRemoteBackup(file: WebDavBackupFile): BackupRestorePreview {
         val cfg = configFlow.first()
         require(cfg.isConfigured) { "请先配置 WebDAV 账号信息" }
         val remoteJson = webDavClient.downloadJson(cfg, file.remoteUrl)
-        // Validate schema before modifying local database
-        BackupSerializer.decode(remoteJson)
-        saveSafetySnapshot()
-        val count = backupManager.importFromJson(remoteJson)
-        dataStore.edit { it[Keys.LAST_SYNC_AT] = System.currentTimeMillis() }
-        DreamLogger.i("WebDAV", "Restored ${file.fileName} ($count transactions)", alwaysRecord = true)
-        return count
+        return backupManager.inspectBackup(
+            rawJson = remoteJson,
+            sourceLabel = "云端备份：${file.fileName}",
+            isSafetySnapshot = false
+        )
     }
 
-    private suspend fun saveSafetySnapshot() = withContext(Dispatchers.IO) {
-        runCatching {
-            val currentJson = backupManager.exportToJson()
-            val dir = File(context.filesDir, "backups").apply { mkdirs() }
-            File(dir, "pre_restore_safety.json").writeText(currentJson, Charsets.UTF_8)
-        }.onFailure { err ->
-            DreamLogger.w("WebDAV", "Could not write pre-restore safety snapshot", err)
-        }
+    suspend fun markSyncedNow() {
+        dataStore.edit { it[Keys.LAST_SYNC_AT] = System.currentTimeMillis() }
+    }
+
+    /**
+     * Downloads, validates, creates a mandatory safety snapshot (aborts if snapshot fails),
+     * and atomically restores the Room database.
+     */
+    suspend fun restoreFromRemote(
+        file: WebDavBackupFile,
+        allowEmptyTransactions: Boolean = false
+    ): Int {
+        val preview = inspectRemoteBackup(file)
+        val count = backupManager.importFromJson(
+            rawJson = preview.rawJson,
+            allowEmptyTransactions = allowEmptyTransactions,
+            createSafetySnapshot = true
+        )
+        markSyncedNow()
+        DreamLogger.i("WebDAV", "Restored ${file.fileName} ($count transactions)", alwaysRecord = true)
+        return count
     }
 }

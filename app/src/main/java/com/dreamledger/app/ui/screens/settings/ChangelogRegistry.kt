@@ -36,9 +36,45 @@ object ChangelogRegistry {
 
     val releases: List<ChangelogRelease> = listOf(
         ChangelogRelease(
-            version = "v1.0.0-beta.2",
+            version = "v1.0.0-beta.3",
             date = "2026-12-27",
             badge = "当前版本",
+            summary = "账务余额一致性与备份恢复安全加固、口语记账通用解析升级、全局隐私遮罩闭环、App 内检查更新直装与 CI 正式签名强保护。",
+            items = listOf(
+                ChangelogItem(
+                    ChangelogChangeType.FIXED,
+                    "修复关闭「同步更新账户余额」导入历史流水后，单笔编辑、删除或换账户错误改动真实余额的问题，统一编辑、删除与整批撤销的余额口径。"
+                ),
+                ChangelogItem(
+                    ChangelogChangeType.IMPROVED,
+                    "本地与 WebDAV 恢复全面升级为「对比预览 + 二次确认 + 异常/空账本拦截 + 强制原子安全快照（失败即中止）」，设置页新增可见的「回滚上次恢复前安全快照」入口；本地导出改为真实落盘后再提示成功。"
+                ),
+                ChangelogItem(
+                    ChangelogChangeType.IMPROVED,
+                    "升级口语记账通用解析：支持显式跨日期流式继承（「昨天……，今天……」）、量词数字过滤（「2件衣服」不误拆）、优惠/实付归并以及合计短语过滤与金额不一致核对提醒。"
+                ),
+                ChangelogItem(
+                    ChangelogChangeType.FIXED,
+                    "修复拼音输入法输入时光标跳到词首的问题（全应用输入框统一升级至 TextFieldState），并修复口语记账识别 3 条及以上且弹键盘时底部按钮被挤压裁切的问题。"
+                ),
+                ChangelogItem(
+                    ChangelogChangeType.FIXED,
+                    "补齐全局隐私遮罩：覆盖账单长按快捷弹窗、统计页总金额、日/月均、趋势图 Y 轴刻度、甜甜圈中心、分类明细与转账源账户余额，并消除切页短暂闪现。"
+                ),
+                ChangelogItem(
+                    ChangelogChangeType.ADDED,
+                    "新增 App 内检查更新（GitHub Releases + 限流自动降级兜底）、独立「启动时自动检查更新」与「接收测试版更新」开关，以及 APK 流式下载与 SHA-256 安装前强校验。"
+                ),
+                ChangelogItem(
+                    ChangelogChangeType.IMPROVED,
+                    "优化云端 CI 提速并纳入 Android Lint 强制门禁；正式 Tag 发版强制校验签名 Secret 与 apksigner 永久证书 SHA-256，绝不回退测试签名。"
+                )
+            )
+        ),
+        ChangelogRelease(
+            version = "v1.0.0-beta.2",
+            date = "2026-12-27",
+            badge = "预发行版",
             summary = "原生 Miuix 导航转场与预测性返回、完整 Monet 主题工作室、资产循环弧线翻卡堆、27 枚圆润实心设置图标与聚光灯引导。",
             items = listOf(
                 ChangelogItem(

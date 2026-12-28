@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Style A (24dp Rounded Filled): system_update -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="960"
+    android:viewportHeight="960">
+    <group android:translateY="960">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M300-80Q260-80 232-108T204-176V-784Q204-824 232-852T300-880H660Q700-880 728-852T756-784V-176Q756-136 728-108T660-80H300ZM480-322Q466-322 454-332L346-440Q334-452 334-468T346-496Q358-508 374-508T402-496L442-456V-632Q442-649 453.5-660.5T480-672Q495-672 506.5-660.5T518-632V-456L558-496Q570-508 586-508T614-496Q626-484 626-468T614-440L506-332Q494-322 480-322ZM356-206Q340-206 329-217T318-244Q318-260 329-271T356-282H604Q620-282 631-271T642-244Q642-228 631-217T604-206H356Z" />
+    </group>
+</vector>

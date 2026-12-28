@@ -40,7 +40,6 @@ import com.dreamledger.app.domain.model.CategoryStat
 import com.dreamledger.app.domain.model.StatsPeriod
 import com.dreamledger.app.domain.model.TransactionType
 import com.dreamledger.app.domain.model.TrendPoint
-import com.dreamledger.app.domain.util.MoneyFormatter
 import com.dreamledger.app.ui.components.calendar.AnimatedPeriodPill
 import com.dreamledger.app.ui.components.calendar.MonthYearPickerDialog
 import com.dreamledger.app.ui.components.kernelsu.CategoryIconBadge
@@ -49,6 +48,8 @@ import com.dreamledger.app.ui.components.kernelsu.DreamSectionHeader
 import com.dreamledger.app.ui.components.kernelsu.MetricPairCards
 import com.dreamledger.app.ui.theme.CategoryIconRegistry
 import com.dreamledger.app.ui.theme.LocalDreamColors
+import com.dreamledger.app.ui.util.LocalPrivacyMaskEnabled
+import com.dreamledger.app.ui.util.PrivacyMoneyFormatter
 import com.dreamledger.app.ui.util.dreamScrollEndHaptic
 import com.kyant.shapes.Capsule
 import com.patrykandpatrick.vico.compose.cartesian.CartesianChartHost
@@ -87,6 +88,7 @@ fun StatsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val dreamColors = LocalDreamColors.current
+    val masked = LocalPrivacyMaskEnabled.current || state.privacyMaskEnabled
     val isExpense = state.selectedType == TransactionType.EXPENSE
     val accentColor = if (isExpense) dreamColors.expense else dreamColors.income
     var showPeriodPicker by remember { mutableStateOf(false) }
@@ -171,11 +173,19 @@ fun StatsScreen(
                 val avgTitle = if (state.period == StatsPeriod.MONTH) "日均" else "月均"
                 MetricPairCards(
                     leftTitle = if (isExpense) "总支出" else "总收入",
-                    leftValue = MoneyFormatter.formatCents(state.snapshot.totalCents, state.currencySymbol),
+                    leftValue = PrivacyMoneyFormatter.formatCents(
+                        cents = state.snapshot.totalCents,
+                        currencySymbol = state.currencySymbol,
+                        masked = masked
+                    ),
                     leftAccent = accentColor,
                     leftIconRes = if (isExpense) LucideR.drawable.lucide_ic_receipt_text else LucideR.drawable.lucide_ic_trending_up,
                     rightTitle = "$avgTitle · 共${state.snapshot.transactionCount}笔",
-                    rightValue = MoneyFormatter.formatCents(state.snapshot.averageCents, state.currencySymbol),
+                    rightValue = PrivacyMoneyFormatter.formatCents(
+                        cents = state.snapshot.averageCents,
+                        currencySymbol = state.currencySymbol,
+                        masked = masked
+                    ),
                     rightAccent = dreamColors.accentBlue,
                     rightIconRes = LucideR.drawable.lucide_ic_calendar
                 )
@@ -199,13 +209,15 @@ fun StatsScreen(
                                     MonthlyLineTrendChart(
                                         points = state.snapshot.trendPoints,
                                         accentColor = accentColor,
-                                        currencySymbol = state.currencySymbol
+                                        currencySymbol = state.currencySymbol,
+                                        privacyMaskEnabled = masked
                                     )
                                 } else {
                                     YearlyColumnTrendChart(
                                         points = state.snapshot.trendPoints,
                                         accentColor = accentColor,
-                                        currencySymbol = state.currencySymbol
+                                        currencySymbol = state.currencySymbol,
+                                        privacyMaskEnabled = masked
                                     )
                                 }
                             }
@@ -228,7 +240,8 @@ fun StatsScreen(
                                 stats = state.snapshot.categoryStats,
                                 totalCents = state.snapshot.totalCents,
                                 currencySymbol = state.currencySymbol,
-                                centerLabel = if (isExpense) "总支出" else "总收入"
+                                centerLabel = if (isExpense) "总支出" else "总收入",
+                                privacyMaskEnabled = masked
                             )
                             Spacer(modifier = Modifier.height(14.dp))
                             HorizontalDivider(
@@ -239,7 +252,8 @@ fun StatsScreen(
                             state.snapshot.categoryStats.forEachIndexed { idx, stat ->
                                 CategoryRankRow(
                                     stat = stat,
-                                    currencySymbol = state.currencySymbol
+                                    currencySymbol = state.currencySymbol,
+                                    privacyMaskEnabled = masked
                                 )
                                 if (idx < state.snapshot.categoryStats.lastIndex) {
                                     HorizontalDivider(
@@ -276,7 +290,8 @@ fun StatsScreen(
 private fun MonthlyLineTrendChart(
     points: List<TrendPoint>,
     accentColor: Color,
-    currencySymbol: String
+    currencySymbol: String,
+    privacyMaskEnabled: Boolean
 ) {
     val modelProducer = remember { CartesianChartModelProducer() }
     val valuesYuan = remember(points) { points.map { it.amountCents / 100.0 } }
@@ -306,9 +321,9 @@ private fun MonthlyLineTrendChart(
     val bottomFormatter = remember {
         CartesianValueFormatter { _, x, _ -> "${x.toInt() + 1}日" }
     }
-    val startFormatter = remember(currencySymbol) {
+    val startFormatter = remember(currencySymbol, privacyMaskEnabled) {
         CartesianValueFormatter { _, y, _ ->
-            MoneyFormatter.formatCompactCents((y * 100.0).toLong(), currencySymbol)
+            PrivacyMoneyFormatter.formatAxisTick((y * 100.0).toLong(), currencySymbol, privacyMaskEnabled)
         }
     }
 
@@ -361,7 +376,8 @@ private fun MonthlyLineTrendChart(
 private fun YearlyColumnTrendChart(
     points: List<TrendPoint>,
     accentColor: Color,
-    currencySymbol: String
+    currencySymbol: String,
+    privacyMaskEnabled: Boolean
 ) {
     val modelProducer = remember { CartesianChartModelProducer() }
     val valuesYuan = remember(points) { points.map { it.amountCents / 100.0 } }
@@ -391,9 +407,9 @@ private fun YearlyColumnTrendChart(
     val bottomFormatter = remember {
         CartesianValueFormatter { _, x, _ -> "${(x.toInt() + 1).coerceIn(1, 12)}月" }
     }
-    val startFormatter = remember(currencySymbol) {
+    val startFormatter = remember(currencySymbol, privacyMaskEnabled) {
         CartesianValueFormatter { _, y, _ ->
-            MoneyFormatter.formatCompactCents((y * 100.0).toLong(), currencySymbol)
+            PrivacyMoneyFormatter.formatAxisTick((y * 100.0).toLong(), currencySymbol, privacyMaskEnabled)
         }
     }
 
@@ -439,7 +455,8 @@ private fun CategoryDonutVicoChart(
     stats: List<CategoryStat>,
     totalCents: Long,
     currencySymbol: String,
-    centerLabel: String
+    centerLabel: String,
+    privacyMaskEnabled: Boolean
 ) {
     val pieProducer = remember { PieChartModelProducer() }
     val sliceValues = remember(stats) { stats.map { it.totalCents.toDouble() } }
@@ -485,7 +502,11 @@ private fun CategoryDonutVicoChart(
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = MoneyFormatter.formatCompactCents(totalCents, currencySymbol),
+                text = PrivacyMoneyFormatter.formatCompactCents(
+                    cents = totalCents,
+                    currencySymbol = currencySymbol,
+                    masked = privacyMaskEnabled
+                ),
                 color = MiuixTheme.colorScheme.onSurface,
                 style = TextStyle(
                     fontSize = 16.sp,
@@ -501,7 +522,8 @@ private fun CategoryDonutVicoChart(
 @Composable
 private fun CategoryRankRow(
     stat: CategoryStat,
-    currencySymbol: String
+    currencySymbol: String,
+    privacyMaskEnabled: Boolean
 ) {
     val accent = Color(stat.category.colorArgb)
     val pctLabel = String.format(Locale.US, "%.1f%%", stat.percentage * 100f)
@@ -534,7 +556,7 @@ private fun CategoryRankRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${MoneyFormatter.formatCents(stat.totalCents, currencySymbol)} ($pctLabel)",
+                    text = "${PrivacyMoneyFormatter.formatCents(stat.totalCents, currencySymbol, privacyMaskEnabled)} ($pctLabel)",
                     color = MiuixTheme.colorScheme.onSurface,
                     style = TextStyle(
                         fontSize = 13.sp,

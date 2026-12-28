@@ -28,11 +28,13 @@ data class NaturalBatchDraftState(
     val rawText: String = "",
     val bills: List<ParsedNaturalBill> = emptyList(),
     val errorMessage: String? = null,
+    val warningMessage: String? = null,
     val editingBatchItemId: String? = null
 )
 
 @Immutable
 data class RecordEditorDraft(
+    val sessionToken: Long = 0L,
     val editingId: Long? = null,
     val type: TransactionType = TransactionType.EXPENSE,
     val expression: String = "",
@@ -68,6 +70,7 @@ class RecordEditorViewModel @Inject constructor(
     preferencesRepository: UserPreferencesRepository
 ) : ViewModel() {
 
+    private var draftSessionCounter = 0L
     private val draftFlow = MutableStateFlow(RecordEditorDraft())
     private val naturalBatchFlow = MutableStateFlow(NaturalBatchDraftState())
     val naturalBatchState: StateFlow<NaturalBatchDraftState> = naturalBatchFlow.asStateFlow()
@@ -125,6 +128,7 @@ class RecordEditorViewModel @Inject constructor(
     ) {
         naturalBatchFlow.update { it.copy(editingBatchItemId = null) }
         draftFlow.value = RecordEditorDraft(
+            sessionToken = ++draftSessionCounter,
             editingId = null,
             type = initialType,
             expression = "",
@@ -141,6 +145,7 @@ class RecordEditorViewModel @Inject constructor(
             val plainAmount = MoneyFormatter.formatPlainCents(entity.amountCents).replace(",", "")
                 .removeSuffix(".00")
             draftFlow.value = RecordEditorDraft(
+                sessionToken = ++draftSessionCounter,
                 editingId = entity.id,
                 type = txType,
                 expression = plainAmount,
@@ -346,6 +351,7 @@ class RecordEditorViewModel @Inject constructor(
                 rawText = clipped,
                 bills = result.bills,
                 errorMessage = result.errorMessage,
+                warningMessage = result.warningMessage,
                 editingBatchItemId = null
             )
         }
@@ -375,6 +381,7 @@ class RecordEditorViewModel @Inject constructor(
             .replace(",", "")
             .removeSuffix(".00")
         draftFlow.value = RecordEditorDraft(
+            sessionToken = ++draftSessionCounter,
             editingId = null,
             type = bill.type,
             expression = plainAmount,

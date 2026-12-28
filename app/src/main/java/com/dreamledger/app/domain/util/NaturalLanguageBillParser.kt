@@ -35,7 +35,8 @@ data class ParsedNaturalBill(
 @Immutable
 data class NaturalLanguageParseResult(
     val bills: List<ParsedNaturalBill> = emptyList(),
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val warningMessage: String? = null
 )
 
 /**
@@ -52,7 +53,7 @@ object NaturalLanguageBillParser {
     private val FULL_DATE_RE = Regex("""(\d{4})[年.\-/](\d{1,2})[月.\-/](\d{1,2})[日号]?""")
     private val MONTH_DAY_RE = Regex("""(\d{1,2})月(\d{1,2})[日号]?""")
     private val HEAD_DOT_DATE_RE = Regex("""^\s*(\d{1,2})[.\-/](\d{1,2})(?:\s+|$)""")
-    private val RELATIVE_DATE_RE = Regex("""(大前天|前天|昨天|今天|后天|明天)""")
+    private val RELATIVE_DATE_RE = Regex("""(大前天|前天|昨天|今天|今日|当天|后天|明天)""")
     private val WEEKDAY_RE = Regex("""(上)?(?:周|星期|礼拜)([一二三四五六日天])""")
 
     private val TIME_RE = Regex(
@@ -60,19 +61,45 @@ object NaturalLanguageBillParser {
             """|\s*(\d{1,2})\s*[:：]\s*(\d{2})\s*分?"""
     )
 
+    private const val STRICT_MEASURE_UNITS =
+        "年月日号点时分秒斤两克瓶杯份个件套双支张本箱袋碗客串根颗粒朵只头匹次趟回宿周岁人位名折楼层期米厘毫公升吨"
+    private const val MEASURE_UNIT_BODY =
+        """(?:[$STRICT_MEASURE_UNITS]|晚(?![餐饭上])|盒(?!饭)|包(?!子)|条(?!件)|天(?![猫气])|(?:kg|mg|ml|km|cm|mm|g|l|m)(?![A-Za-z]))"""
+    private val TRAILING_MEASURE_UNIT_RE = Regex(
+        """^\s*$MEASURE_UNIT_BODY""",
+        RegexOption.IGNORE_CASE
+    )
+
     // Arabic amount with explicit scale or currency unit (e.g. "1.2万", "2千", "28.5元", "¥35", "35块5")
     private val ARABIC_SCALED_OR_UNIT_RE = Regex(
         """(?<![0-9A-Za-z.])[¥￥]?\s*(\d+(?:\.\d{1,4})?)\s*(?:(万|w|W|千|k|K|百)(?:\s*(?:块钱|元钱|块|元))?|(?:块钱|元钱|块|元)(?:\s*(\d))?)"""
     )
-    // Bare Arabic amount (negative lookahead skips date/time/measure numerals like "12月", "2斤", "8折")
+    // Explicit currency prefix without suffix unit (e.g. "¥20", "￥199.5")
+    private val ARABIC_PREFIX_CURRENCY_RE = Regex(
+        """(?<![0-9A-Za-z.])[¥￥]\s*(\d+(?:\.\d{1,2})?)(?![0-9A-Za-z.])"""
+    )
+    // Bare Arabic amount (negative lookahead skips date/time/quantity measure units like "2件", "12月", "3盒牛奶"
+    // while keeping inline comma-free pairs like "午餐30晚餐45", "打车15盒饭25", "豆浆5包子8")
     private val ARABIC_BARE_RE = Regex(
-        """(?<![0-9A-Za-z.])[¥￥]?(\d+(?:\.\d{1,2})?)(?![0-9A-Za-z.%年月日号点时分斤两克瓶杯份个折楼层期号])"""
+        """(?<![0-9A-Za-z.])(\d+(?:\.\d{1,2})?)(?!\s*(?:[0-9A-Za-z.%]|$MEASURE_UNIT_BODY))""",
+        RegexOption.IGNORE_CASE
     )
     // Spoken Chinese numeral amount (must contain a scale or currency anchor: 万/千/百/十/块/元)
     private val CHINESE_AMOUNT_RE = Regex(
         """([零〇一二两三四五六七八九十百千万点]+)(?:\s*(?:块钱|元钱|块|元)(?:\s*([零〇一二两三四五六七八九半]))?)?"""
     )
     private val SEGMENT_SPLIT_RE = Regex("""[，。,；;、\n]+""")
+
+    // General semantic clause classifiers for discounts, actual-paid overrides, and summary totals
+    private val DISCOUNT_CLAUSE_RE = Regex(
+        """(?:优惠|立减|满减|减免|抵扣|券减|用券减|领券减|红包抵扣|折扣减|减了|少了|省了|优惠券|代金券|折扣券)"""
+    )
+    private val ACTUAL_PAY_CLAUSE_RE = Regex(
+        """(?:实付|实际支付|实际付款|实际消费|实际扣款|折后|到手|最终付|实扣|实花|应付|实收|实际到账)"""
+    )
+    private val TOTAL_SUMMARY_PREFIX_RE = Regex(
+        """^(?:一共|总共|合计|总计|共计|总计消费|合计消费|一共花了|总共花了|共花了|共消费|总消费|加起来|共付|一共付|总共付|共)\s*(?:花了|花费|消费|支出|付了|支付|计)?"""
+    )
 
     private val TYPE_PREFIXES = mapOf(
         "支出" to TransactionType.EXPENSE,
@@ -190,6 +217,14 @@ object NaturalLanguageBillParser {
         val warning: String?
     )
 
+    private data class ClauseDraft(
+        var bill: ParsedNaturalBill,
+        val originalCents: Long,
+        var discountCents: Long = 0L,
+        var actualPayCents: Long? = null,
+        var hasExplicitAccount: Boolean = false
+    )
+
     fun parseBatch(
         input: String,
         accounts: List<AccountModel>,
@@ -213,12 +248,73 @@ object NaturalLanguageBillParser {
             )
         }
 
-        val globalDate = parseDate(raw, now.toLocalDate())
-        val hasGlobalDate = globalDate != now.toLocalDate()
+        val today = now.toLocalDate()
         val segments = splitIntoSegments(raw)
+        val drafts = ArrayList<ClauseDraft>(segments.size)
+        val warnings = ArrayList<String>()
+        var runningDate: LocalDate? = null
+        var runningDateStartIndex = 0
 
-        val results = ArrayList<ParsedNaturalBill>(segments.size)
         segments.forEachIndexed { idx, segment ->
+            val explicitDate = parseExplicitDate(segment, today)
+            if (explicitDate != null) {
+                runningDate = explicitDate
+                runningDateStartIndex = drafts.size
+            }
+            val inheritedDate = explicitDate ?: runningDate
+            val cleanForClause = stripDateAndTime(segment).trim()
+            val clauseAmount = extractBestAmount(cleanForClause)?.cents
+
+            // 1. Standalone summary total clause (e.g. "共50", "合计50元", "一共花了88")
+            if (drafts.isNotEmpty() && clauseAmount != null && isStandaloneTotalClause(cleanForClause, accounts)) {
+                val scopeStart = if (drafts.size - runningDateStartIndex >= 2) runningDateStartIndex else 0
+                val groupDrafts = drafts.subList(scopeStart, drafts.size)
+                val groupSum = groupDrafts.sumOf { resolveEffectiveAmount(it) }
+                // Propagate account mentioned in summary clause if prior items had no explicit account
+                val summaryAccount = matchAccountExactOrAlias(cleanForClause, accounts)
+                if (summaryAccount != null) {
+                    groupDrafts.forEach { d ->
+                        if (!d.hasExplicitAccount && d.bill.type != TransactionType.TRANSFER) {
+                            d.bill = d.bill.copy(
+                                accountId = summaryAccount.id,
+                                accountName = summaryAccount.name,
+                                accountWarning = null
+                            )
+                        }
+                    }
+                }
+                if (groupSum != clauseAmount) {
+                    warnings.add(
+                        "输入合计 ${MoneyFormatter.formatCents(clauseAmount)} 与明细小计 ${MoneyFormatter.formatCents(groupSum)} 不一致，请核对"
+                    )
+                }
+                return@forEachIndexed
+            }
+
+            // 2. Standalone discount clause attached to the preceding item (e.g. "优惠5元", "立减3元", "满减10")
+            if (drafts.isNotEmpty() && clauseAmount != null && isDiscountClause(cleanForClause)) {
+                val target = drafts.last()
+                target.discountCents += clauseAmount
+                return@forEachIndexed
+            }
+
+            // 3. Standalone actual-paid clause overriding the preceding item (e.g. "实付20元", "微信实付20")
+            if (drafts.isNotEmpty() && clauseAmount != null && isActualPayClause(cleanForClause)) {
+                val target = drafts.last()
+                target.actualPayCents = clauseAmount
+                val payAccount = matchAccountExactOrAlias(cleanForClause, accounts)
+                if (payAccount != null && target.bill.type != TransactionType.TRANSFER) {
+                    target.bill = target.bill.copy(
+                        accountId = payAccount.id,
+                        accountName = payAccount.name,
+                        accountWarning = null
+                    )
+                    target.hasExplicitAccount = true
+                }
+                return@forEachIndexed
+            }
+
+            // 4. Normal standalone transaction segment
             val parsed = parseSingle(
                 rawInput = segment,
                 accounts = accounts,
@@ -226,18 +322,107 @@ object NaturalLanguageBillParser {
                 now = now,
                 zoneId = zoneId,
                 index = idx,
-                inheritedDate = if (hasGlobalDate) globalDate else null
+                inheritedDate = inheritedDate
             )
             if (parsed != null) {
-                results.add(parsed)
+                val hasAcc = matchAccountExactOrAlias(segment, accounts) != null
+                drafts.add(
+                    ClauseDraft(
+                        bill = parsed,
+                        originalCents = parsed.amountCents,
+                        hasExplicitAccount = hasAcc
+                    )
+                )
             }
+        }
+
+        val results = drafts.mapIndexed { finalIdx, draft ->
+            val finalCents = resolveEffectiveAmount(draft)
+            var extraWarning: String? = null
+            if (draft.actualPayCents != null && draft.discountCents > 0L) {
+                val expected = draft.originalCents - draft.discountCents
+                if (expected != draft.actualPayCents) {
+                    extraWarning = "原价减优惠(${MoneyFormatter.formatCents(expected.coerceAtLeast(0L))})与实付不一致，已按实付入账"
+                    warnings.add(extraWarning)
+                }
+            } else if (draft.actualPayCents == null && draft.discountCents >= draft.originalCents && draft.discountCents > 0L) {
+                extraWarning = "优惠金额不小于原价，暂保留原价请核对"
+                warnings.add(extraWarning)
+            }
+
+            val mergedWarning = listOfNotNull(draft.bill.accountWarning, extraWarning)
+                .joinToString("；")
+                .ifBlank { null }
+
+            draft.bill.copy(
+                id = "${finalIdx}_${draft.bill.occurredAt}_${finalCents}",
+                amountCents = finalCents,
+                accountWarning = mergedWarning
+            )
         }
 
         return if (results.isEmpty()) {
             NaturalLanguageParseResult(emptyList(), "未能拆分出有效账单，试试用逗号分隔多笔消费")
         } else {
-            NaturalLanguageParseResult(results, null)
+            NaturalLanguageParseResult(
+                bills = results,
+                errorMessage = null,
+                warningMessage = warnings.distinct().joinToString("；").ifBlank { null }
+            )
         }
+    }
+
+    private fun resolveEffectiveAmount(draft: ClauseDraft): Long {
+        draft.actualPayCents?.let { return it }
+        if (draft.discountCents > 0L && draft.originalCents > draft.discountCents) {
+            return draft.originalCents - draft.discountCents
+        }
+        return draft.originalCents
+    }
+
+    private fun isStandaloneTotalClause(cleanText: String, accounts: List<AccountModel>): Boolean {
+        val trimmed = cleanText.trim()
+        val prefixMatch = TOTAL_SUMMARY_PREFIX_RE.find(trimmed) ?: return false
+        var remainder = trimmed.removeRange(prefixMatch.range)
+        remainder = stripAmountsForSemanticCheck(remainder)
+        remainder = stripAccountTokensForSemanticCheck(remainder, accounts)
+        remainder = remainder
+            .replace(Regex("""(?:元钱|块钱|元|块|人民币|钱|左右|整|吧|了|的|用|走|付|支付|花费|花了|消费|支出|\s|[，。,；;：:!！?？])"""), "")
+        return remainder.isEmpty()
+    }
+
+    private fun isDiscountClause(cleanText: String): Boolean {
+        val trimmed = cleanText.trim()
+        if (!DISCOUNT_CLAUSE_RE.containsMatchIn(trimmed)) return false
+        // Must not simultaneously be a standalone income entry like "返现5元" without discount phrasing
+        val stripped = stripAmountsForSemanticCheck(DISCOUNT_CLAUSE_RE.replace(trimmed, " "))
+            .replace(Regex("""(?:活动|平台|商家|美团|滴滴|微信|支付宝|用|领|用了|领了|叠加|再|又|共|元钱|块钱|元|块|钱|了|的|\s|[，。,；;：:])"""), "")
+        return stripped.length <= 2
+    }
+
+    private fun isActualPayClause(cleanText: String): Boolean {
+        val trimmed = cleanText.trim()
+        if (!ACTUAL_PAY_CLAUSE_RE.containsMatchIn(trimmed)) return false
+        val stripped = stripAmountsForSemanticCheck(ACTUAL_PAY_CLAUSE_RE.replace(trimmed, " "))
+            .replace(Regex("""(?:微信钱包|微信支付|微信|支付宝|招行|银行卡|花呗|信用卡|现金|最后|最终|总共|一共|共|用|走|通过|刷|元钱|块钱|元|块|钱|了|的|\s|[，。,；;：:])"""), "")
+        return stripped.length <= 3
+    }
+
+    private fun stripAmountsForSemanticCheck(text: String): String {
+        var s = ARABIC_SCALED_OR_UNIT_RE.replace(text, " ")
+        s = ARABIC_PREFIX_CURRENCY_RE.replace(s, " ")
+        for (chAmt in findChineseAmountMatches(s).asReversed()) {
+            s = s.replaceRange(chAmt.range, " ")
+        }
+        return ARABIC_BARE_RE.replace(s, " ")
+    }
+
+    private fun stripAccountTokensForSemanticCheck(text: String, accounts: List<AccountModel>): String {
+        var s = text
+        accounts.forEach { if (it.name.isNotBlank()) s = s.replace(it.name, " ", ignoreCase = true) }
+        BANK_BRANDS.forEach { b -> b.aliases.forEach { s = s.replace(it, " ", ignoreCase = true) } }
+        GENERIC_ACCOUNT_ALIASES.forEach { (aliases, _) -> aliases.forEach { s = s.replace(it, " ", ignoreCase = true) } }
+        return s
     }
 
     private fun splitIntoSegments(text: String): List<String> {
@@ -249,8 +434,7 @@ object NaturalLanguageBillParser {
             if (amounts.size <= 1) {
                 expanded.add(part)
             } else {
-                // Split inline multi-amount phrases such as "午餐30晚餐45打车12"
-                // Find each amount directly on `part` (skipping date/time spans)
+                // Split inline multi-amount phrases such as "午餐30晚餐45打车12" or "打车25元优惠5元实付20元"
                 val dateTimeRanges = findDateTimeRanges(part)
                 val rawMatches = extractAllAmounts(part).filter { amt ->
                     dateTimeRanges.none { dt -> amt.range.first <= dt.last && amt.range.last >= dt.first }
@@ -310,8 +494,8 @@ object NaturalLanguageBillParser {
             }
         }
 
-        val parsedDate = parseDate(working, now.toLocalDate())
-        val finalDate = if (parsedDate != now.toLocalDate()) parsedDate else (inheritedDate ?: parsedDate)
+        val explicitDate = parseExplicitDate(working, now.toLocalDate())
+        val finalDate = explicitDate ?: inheritedDate ?: now.toLocalDate()
         val parsedTime = parseTime(working) ?: now.toLocalTime()
         val occurredAt = LocalDateTime.of(finalDate, parsedTime).atZone(zoneId).toInstant().toEpochMilli()
 
@@ -386,13 +570,17 @@ object NaturalLanguageBillParser {
     }
 
     private fun extractBestAmount(text: String): AmountExtraction? {
-        // Priority 1: Explicit unit/scale Arabic number ("1.2万", "28.5元", "35块5", "¥18")
+        // Priority 1: Explicit unit/scale Arabic number ("1.2万", "28.5元", "35块5")
         ARABIC_SCALED_OR_UNIT_RE.find(text)?.let { m ->
             parseArabicMatch(m)?.let { return AmountExtraction(it, m.range) }
         }
-        // Priority 2: Spoken Chinese numeral ("一万二", "三十五块五", "五百", "八块五")
+        // Priority 2: Explicit currency prefix ("¥18", "￥199.5")
+        ARABIC_PREFIX_CURRENCY_RE.find(text)?.let { m ->
+            parsePositiveCents(m.groupValues[1])?.let { return AmountExtraction(it, m.range) }
+        }
+        // Priority 3: Spoken Chinese numeral ("一万二", "三十五块五", "五百", "八块五")
         findChineseAmountMatches(text).firstOrNull()?.let { return it }
-        // Priority 3: Bare Arabic number ("牛肉面28.5", "12000")
+        // Priority 4: Bare Arabic number ("牛肉面28.5", "12000") excluding quantity measure units
         ARABIC_BARE_RE.find(text)?.let { m ->
             parsePositiveCents(m.groupValues[1])?.let { return AmountExtraction(it, m.range) }
         }
@@ -405,6 +593,12 @@ object NaturalLanguageBillParser {
 
         ARABIC_SCALED_OR_UNIT_RE.findAll(text).forEach { m ->
             val cents = parseArabicMatch(m)
+            if (cents != null && !overlaps(m.range)) {
+                found.add(AmountExtraction(cents, m.range))
+            }
+        }
+        ARABIC_PREFIX_CURRENCY_RE.findAll(text).forEach { m ->
+            val cents = parsePositiveCents(m.groupValues[1])
             if (cents != null && !overlaps(m.range)) {
                 found.add(AmountExtraction(cents, m.range))
             }
@@ -458,6 +652,11 @@ object NaturalLanguageBillParser {
             val hasScaleUnit = numBody.any { it in "十百千万" }
             // Avoid matching casual single-digit words like "一碗面" or "两个人"
             if (!hasCurrencyUnit && !hasScaleUnit) return@forEach
+            // Skip Chinese quantity numerals followed directly by a measure unit (e.g. "十二件衣服", "十双鞋")
+            if (!hasCurrencyUnit && m.range.last + 1 < text.length) {
+                val trailing = text.substring(m.range.last + 1)
+                if (TRAILING_MEASURE_UNIT_RE.containsMatchIn(trailing)) return@forEach
+            }
             val yuan = parseChineseNumberToYuan(numBody, trailingJiao) ?: return@forEach
             val cents = yuan.multiply(BigDecimal(100)).setScale(0, RoundingMode.HALF_UP)
             val longVal = runCatching { cents.longValueExact() }.getOrNull() ?: return@forEach
@@ -555,7 +754,12 @@ object NaturalLanguageBillParser {
         return if (longVal in 1L..MAX_CENTS) longVal else null
     }
 
-    internal fun parseDate(text: String, today: LocalDate): LocalDate {
+    /**
+     * Parses an explicit date phrase from [text], returning `null` when no date is mentioned.
+     * Crucially distinguishes explicit "今天/今日/当天" (returns [today]) from omitted dates (`null`)
+     * so cross-day batches like "昨天吃饭一百二，今天早餐八块五" resolve each segment accurately.
+     */
+    internal fun parseExplicitDate(text: String, today: LocalDate): LocalDate? {
         FULL_DATE_RE.find(text)?.let { m ->
             val y = m.groupValues[1].toIntOrNull()
             val mo = m.groupValues[2].toIntOrNull()
@@ -583,10 +787,10 @@ object NaturalLanguageBillParser {
                 "大前天" -> today.minusDays(3)
                 "前天" -> today.minusDays(2)
                 "昨天" -> today.minusDays(1)
-                "今天" -> today
+                "今天", "今日", "当天" -> today
                 "明天" -> today.plusDays(1)
                 "后天" -> today.plusDays(2)
-                else -> today
+                else -> null
             }
         }
         WEEKDAY_RE.find(text)?.let { m ->
@@ -604,8 +808,11 @@ object NaturalLanguageBillParser {
             val candidate = startOfThisWeek.plusDays((targetDow.value - 1).toLong())
             return if (isLastWeek) candidate.minusWeeks(1) else candidate
         }
-        return today
+        return null
     }
+
+    internal fun parseDate(text: String, today: LocalDate): LocalDate =
+        parseExplicitDate(text, today) ?: today
 
     internal fun parseTime(text: String): LocalTime? {
         val m = TIME_RE.find(text) ?: return inferPeriodDefaultTime(text)
@@ -805,8 +1012,9 @@ object NaturalLanguageBillParser {
     ): String {
         var cleaned = stripDateAndTime(raw)
 
-        // 1. Remove extracted amounts (Arabic scaled/unit, Chinese numerals, bare Arabic)
+        // 1. Remove extracted amounts (Arabic scaled/unit, currency-prefixed, Chinese numerals, bare Arabic)
         cleaned = ARABIC_SCALED_OR_UNIT_RE.replace(cleaned, " ")
+        cleaned = ARABIC_PREFIX_CURRENCY_RE.replace(cleaned, " ")
         for (chAmt in findChineseAmountMatches(cleaned).asReversed()) {
             cleaned = cleaned.replaceRange(chAmt.range, " ")
         }

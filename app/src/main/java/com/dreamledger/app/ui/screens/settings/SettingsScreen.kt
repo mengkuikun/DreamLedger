@@ -30,6 +30,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.maxLengthTrim
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -119,11 +124,25 @@ fun SettingsScreen(
             scope.launch {
                 val result = viewModel.exportBackupJson()
                 result.onSuccess { json ->
-                    withContext(Dispatchers.IO) {
-                        context.contentResolver.openOutputStream(uri)?.use { stream ->
-                            stream.write(json.toByteArray(Charsets.UTF_8))
+                    val bytes = json.toByteArray(Charsets.UTF_8)
+                    val writeResult = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val stream = context.contentResolver.openOutputStream(uri)
+                                ?: throw java.io.IOException("无法打开目标文件输出流")
+                            stream.use { out ->
+                                out.write(bytes)
+                                out.flush()
+                            }
+                            bytes.size
                         }
                     }
+                    writeResult.onSuccess { writtenBytes ->
+                        viewModel.onLocalBackupExportWritten(writtenBytes)
+                    }.onFailure { err ->
+                        viewModel.onLocalBackupExportFailed(err)
+                    }
+                }.onFailure { err ->
+                    viewModel.onLocalBackupExportFailed(err)
                 }
             }
         }
@@ -134,11 +153,20 @@ fun SettingsScreen(
     ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                val raw = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.readText()
+                val readResult = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val name = resolveDisplayFileName(context, uri)
+                        val raw = context.contentResolver.openInputStream(uri)
+                            ?.bufferedReader(Charsets.UTF_8)
+                            ?.use { it.readText() }
+                            ?: throw java.io.IOException("无法读取所选备份文件")
+                        name to raw
+                    }
                 }
-                if (raw != null) {
-                    viewModel.importBackupJson(raw)
+                readResult.onSuccess { (fileName, raw) ->
+                    viewModel.prepareLocalBackupRestore(raw, fileName)
+                }.onFailure { err ->
+                    viewModel.showStatusMessage("读取备份失败：${err.message ?: "文件不可读"}")
                 }
             }
         }
@@ -398,12 +426,31 @@ fun SettingsScreen(
                         )
                         ArrowPreference(
                             title = "从 JSON 备份恢复",
-                            summary = "导入先前导出的夢账备份文件（向下兼容 v1 / v2）",
+                            summary = "预览对比后导入备份文件（兼容 v1 / v2，覆盖前自动留存安全快照）",
                             startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_settings_backup_restore) },
                             onClick = {
                                 importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                             }
                         )
+                        val snapshotMeta = state.backupRestore.safetySnapshot
+                        if (snapshotMeta != null) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                thickness = 0.6.dp,
+                                color = MiuixTheme.colorScheme.dividerLine
+                            )
+                            ArrowPreference(
+                                title = "回滚上次恢复前安全快照",
+                                summary = "保存于 ${formatBackupDateTime(snapshotMeta.savedAtMs)} · ${snapshotMeta.accountCount} 账户 / ${snapshotMeta.transactionCount} 笔流水",
+                                startAction = {
+                                    SettingsLeadingIcon(
+                                        iconRes = com.dreamledger.app.R.drawable.ic_pref_undo,
+                                        tint = MiuixTheme.colorScheme.primary
+                                    )
+                                },
+                                onClick = viewModel::prepareSafetySnapshotRollback
+                            )
+                        }
                         HorizontalDivider(
                             modifier = Modifier.padding(horizontal = 16.dp),
                             thickness = 0.6.dp,
@@ -471,10 +518,24 @@ fun SettingsScreen(
                             thickness = 0.6.dp,
                             color = MiuixTheme.colorScheme.dividerLine
                         )
+                        val updateRel = state.appUpdate.availableRelease
                         ArrowPreference(
                             title = "关于夢账",
-                            summary = "v${BuildConfig.VERSION_NAME} · 更新日志、使用引导与开源库致谢",
-                            startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_info) },
+                            summary = if (state.hasUpdateBadge && updateRel != null) {
+                                "发现新版本 v${updateRel.versionName} · 点击进入检查更新与安装"
+                            } else {
+                                "v${BuildConfig.VERSION_NAME} · 检查更新、更新日志与开源库致谢"
+                            },
+                            startAction = {
+                                SettingsLeadingIcon(
+                                    iconRes = com.dreamledger.app.R.drawable.ic_pref_info,
+                                    tint = if (state.hasUpdateBadge) {
+                                        MiuixTheme.colorScheme.primary
+                                    } else {
+                                        MiuixTheme.colorScheme.onBackground
+                                    }
+                                )
+                            },
                             onClick = { onOpenSubPage(SettingsSubPage.ABOUT) }
                         )
                     }
@@ -562,9 +623,17 @@ fun SettingsScreen(
         onUploadNow = viewModel::uploadWebDavBackup,
         onRefreshList = viewModel::refreshWebDavBackups,
         onRestoreFile = { file ->
-            viewModel.restoreWebDavBackup(file) {
+            viewModel.prepareWebDavBackupRestore(file) {
                 showWebDavDialog = false
             }
+        }
+    )
+
+    BackupRestoreConfirmDialog(
+        state = state.backupRestore,
+        onDismiss = viewModel::dismissBackupRestoreDialog,
+        onConfirmRestore = { allowEmpty ->
+            viewModel.confirmBackupRestore(allowEmptyTransactions = allowEmpty)
         }
     )
 
@@ -640,10 +709,16 @@ private fun AddCustomCategoryDialog(
     onDismiss: () -> Unit,
     onSave: (String, TransactionType, String, Long) -> Unit
 ) {
-    var name by remember(show) { mutableStateOf("") }
+    val nameState = rememberTextFieldState()
     var typeIndex by remember(show) { mutableIntStateOf(0) }
     var selectedIcon by remember(show) { mutableStateOf("sparkles") }
     var selectedColor by remember(show) { mutableLongStateOf(0xFF0D84FFL) }
+
+    LaunchedEffect(show) {
+        if (show && nameState.text.isNotEmpty()) {
+            nameState.clearText()
+        }
+    }
 
     OverlayDialog(
         show = show,
@@ -667,11 +742,11 @@ private fun AddCustomCategoryDialog(
                     onTabSelected = { typeIndex = it }
                 )
                 TextField(
-                    value = name,
-                    onValueChange = { name = it.take(10) },
+                    state = nameState,
                     label = "分类名称（如 宠物、摄影）",
                     useLabelAsPlaceholder = true,
-                    singleLine = true,
+                    inputTransformation = InputTransformation.maxLengthTrim(10),
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     modifier = Modifier.fillMaxWidth()
                 )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -725,7 +800,7 @@ private fun AddCustomCategoryDialog(
                     text = "添加",
                     colors = ButtonDefaults.textButtonColorsPrimary(),
                     onClick = {
-                        val trimmed = name.trim()
+                        val trimmed = nameState.text.toString().trim()
                         if (trimmed.isNotEmpty()) {
                             onSave(
                                 trimmed,
