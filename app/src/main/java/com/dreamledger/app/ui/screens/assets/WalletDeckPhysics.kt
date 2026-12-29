@@ -1,26 +1,24 @@
 package com.dreamledger.app.ui.screens.assets
 
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.floor
-import kotlin.math.sign
 import kotlin.math.sin
-import kotlin.math.tanh
 
 /**
- * Pure Kotlin circular-arc flip-deck physics for DreamLedger's Assets Wallet Deck.
- *
- * Conceptual model (100% original implementation):
- * - Cards stack cleanly in a compact circular deck showing up to 3 subtle peeking rear layers
- *   above the front card (total deck height stays compact regardless of having 2 or 15 cards).
- * - Driven by a single continuous [deckPosition] (infinite wrap-around in both directions with
- *   exact C0 continuity at every integer boundary, eliminating any state/snapTo 1-frame flash).
- * - Swiping UP (`phase: 0f -> +1f`) lifts the front card monotonically upward while smoothly
- *   dissolving to alpha = 0 right before the Z-handoff at `t = 0.50f`, then quietly settles it
- *   into the rear peeking slot (for decks of 2..4 cards) so overlapping cards NEVER Z-pop/flicker.
- * - Swiping DOWN (`phase: 0f -> -1f`) is the exact symmetric reverse of swiping UP.
+ * Pure Kotlin 3D High-Arc Loop-Back physics driven by Compose's official `VerticalPager` and
+ * `HorizontalPager`:
+ * - Restores the rich 3-rear-layer stack thickness (up to 4 cards simultaneously visible) and
+ *   physical "arc over & tuck back to the rear of the deck" circular feel of DreamLedger's
+ *   original Wallet Deck.
+ * - Eliminates the old mid-overlap Z-pop flash by lifting the departing card high enough along
+ *   an unclipped 3D spatial arc (over the top in vertical mode, out to the left in horizontal
+ *   mode) so it clears the emerging card before handing off `zIndex` at `t = 0.50f`.
+ * - Powered by continuous `Pager` page position (`currentPage + currentPageOffsetFraction`) for
+ *   rock-solid bidirectional swiping, native Android fling inertia, and zero bounce-back.
  */
-data class CircularDeckCardPose(
+const val WALLET_VIRTUAL_PAGE_COUNT = 10_000
+
+data class VerticalArcCardPose(
     val offsetYDp: Float,
     val scale: Float,
     val alpha: Float,
@@ -29,12 +27,18 @@ data class CircularDeckCardPose(
     val rotationXDeg: Float
 )
 
-private fun lerpFloat(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+data class HorizontalArcCardPose(
+    val offsetXDp: Float,
+    val offsetYDp: Float,
+    val scale: Float,
+    val alpha: Float,
+    val zIndex: Float,
+    val dimAlpha: Float,
+    val rotationYDeg: Float,
+    val rotationZDeg: Float
+)
 
-private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
-    val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
-    return t * t * (3f - 2f * t)
-}
+private fun lerpFloat(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
 /**
  * Wraps any signed index cleanly into `0 until totalCards`.
@@ -46,168 +50,178 @@ fun wrapCardIndex(index: Int, totalCards: Int): Int {
 }
 
 /**
- * Decomposes a continuous [deckPosition] into `(baseIndex, phase)` where `baseIndex` is in
- * `0 until totalCards` and `phase` is in `[0f, 1f)`.
+ * Number of visible rear deck layers peeking behind the active front card (0..3, showing up to 4 cards).
  */
-fun decomposeDeckPosition(deckPosition: Float, totalCards: Int): Pair<Int, Float> {
-    if (totalCards <= 0) return 0 to 0f
-    val baseFloor = floor(deckPosition.toDouble()).toInt()
-    val phase = (deckPosition - baseFloor.toFloat()).coerceIn(0f, 1f)
-    return wrapCardIndex(baseFloor, totalCards) to phase
+fun visibleStackedRearLayers(totalCards: Int): Int = (totalCards - 1).coerceIn(0, 3)
+
+/**
+ * Computes a centered virtual Pager starting page aligned to a multiple of [totalCards] plus
+ * [initialCardIndex], so `wrapCardIndex(page, totalCards)` always equals the exact card index.
+ */
+fun computeInitialVirtualPage(initialCardIndex: Int, totalCards: Int): Int {
+    if (totalCards <= 1) return 0
+    val half = WALLET_VIRTUAL_PAGE_COUNT / 2
+    val alignedBase = half - (half % totalCards)
+    return alignedBase + wrapCardIndex(initialCardIndex, totalCards)
 }
 
 /**
- * Number of visible rear deck layers peeking above the active front card (0..3).
+ * Decomposes a continuous Pager position (`currentPage + currentPageOffsetFraction`) into
+ * `(floorPage, localPhase)` where `localPhase` is strictly in `[0f, 1f)`.
+ * Rendering virtual pages `floorPage + k` for `k in 0 until min(totalCards, rearLayers + 2)`
+ * guarantees every card appears at most once with exact pixel continuity across integers.
  */
-fun visibleRearLayers(totalCards: Int): Int = (totalCards - 1).coerceIn(0, 3)
-
-/**
- * Maps an unbounded drag fraction (in card units) into `(-1f, +1f)` with exact 1:1 tracking up to
- * `±0.78` and C1-smooth asymptotic rubber-band resistance beyond that, so large drags never hit a
- * hard wall, jitter, or accidentally double-wrap a 2-card deck.
- */
-fun dampDeckDragDelta(rawDelta: Float): Float {
-    val absDelta = abs(rawDelta)
-    val linearLimit = 0.78f
-    if (absDelta <= linearLimit) return rawDelta
-    val headroom = 1f - linearLimit
-    val damped = linearLimit + headroom * tanh(((absDelta - linearLimit) / headroom).toDouble()).toFloat()
-    return sign(rawDelta) * damped.coerceAtMost(0.999f)
+fun decomposeContinuousPagerPosition(continuousPage: Float): Pair<Int, Float> {
+    val floorPage = floor(continuousPage.toDouble()).toInt()
+    val localPhase = (continuousPage - floorPage.toFloat()).coerceIn(0f, 1f)
+    return floorPage to localPhase
 }
 
 /**
- * Decides whether a vertical drag gesture should commit a card flip based on drag fraction and
- * release velocity (positive velocity = swiping UP toward next card).
+ * Computes the 3D high-arc loop-back pose for a card at slot `k` (`pageOffset = k - localPhase`)
+ * in the **Vertical Stacked Deck**:
+ * - `pageOffset == 0f`: front card at rest (`y = frontYDp`, `scale = 1f`).
+ * - `pageOffset ∈ (-1f, 0f)`: front card soaring over a tall 3D top arc (`t = -pageOffset`) to
+ *   clear the card underneath before switching `zIndex` at `t = 0.50f` and tucking into the rear
+ *   slot (or reverse when swiping down to pull the rear-most card back to the front).
+ * - `pageOffset > 0f`: rear cards stacked cleanly above the front card, gliding forward linearly.
  */
-fun shouldCommitDeckFlip(phase: Float, velocityCardsPerSec: Float): Int {
-    // Once dragged clearly past halfway, ignore tiny opposite-direction release jitters
-    if (phase >= 0.52f && velocityCardsPerSec > -2.2f) return 1
-    if (phase <= -0.52f && velocityCardsPerSec < 2.2f) return -1
-
-    val projected = phase + (velocityCardsPerSec * 0.16f).coerceIn(-0.65f, 0.65f)
-    return when {
-        projected >= 0.34f -> 1
-        projected <= -0.34f -> -1
-        else -> 0
-    }
-}
-
-/**
- * Computes the exact visual pose for card at circular depth [circularDepth]
- * (`0` = current front card, `1` = next card directly behind front, ..., `totalCards - 1` = rear-most)
- * given continuous flip [phase] in `[-1f .. +1f]`:
- * - `phase == 0f`: resting stack
- * - `phase > 0f`: swiping UP (front card `0` lifts & dissolves before Z-handoff, then tucks to rear)
- * - `phase < 0f`: swiping DOWN (exact symmetric reverse bringing rear-most card to front)
- */
-fun computeCircularDeckCardPose(
-    circularDepth: Int,
+fun computeVerticalArcDeckPose(
+    pageOffset: Float,
     totalCards: Int,
-    phase: Float,
-    layerStepDp: Float = 22f,
-    arcLiftDp: Float = 76f
-): CircularDeckCardPose {
+    layerStepDp: Float = 22f
+): VerticalArcCardPose {
     if (totalCards <= 0) {
-        return CircularDeckCardPose(0f, 1f, 0f, 0f, 0f, 0f)
+        return VerticalArcCardPose(0f, 1f, 0f, 0f, 0f, 0f)
     }
     if (totalCards == 1) {
-        return CircularDeckCardPose(0f, 1f, 1f, 30f, 0f, 0f)
+        return VerticalArcCardPose(0f, 1f, 1f, 30f, 0f, 0f)
     }
 
-    val clampedPhase = phase.coerceIn(-1f, 1f)
-
-    // Negative phase is mathematically identical to the reverse of positive phase from base - 1
-    if (clampedPhase < -0.0005f) {
-        val shiftedDepth = wrapCardIndex(circularDepth + 1, totalCards)
-        val equivalentPhase = (1f + clampedPhase).coerceIn(0f, 1f)
-        return computeCircularDeckCardPose(
-            circularDepth = shiftedDepth,
-            totalCards = totalCards,
-            phase = equivalentPhase,
-            layerStepDp = layerStepDp,
-            arcLiftDp = arcLiftDp
-        )
-    }
-
-    val rearLayers = visibleRearLayers(totalCards)
-    val frontY = rearLayers * layerStepDp
+    val rearLayers = visibleStackedRearLayers(totalCards)
+    val frontYDp = rearLayers * layerStepDp
     val rearScale = (1f - rearLayers * 0.052f).coerceIn(0.82f, 1f)
     val rearDim = (rearLayers * 0.068f).coerceAtMost(0.24f)
 
-    fun restPoseForDepth(depth: Float): CircularDeckCardPose {
-        val clampedDepth = depth.coerceIn(0f, rearLayers.toFloat() + 0.6f)
-        val y = (frontY - clampedDepth * layerStepDp).coerceAtLeast(0f)
-        val scale = (1f - clampedDepth * 0.052f).coerceIn(0.82f, 1f)
-        val dim = (clampedDepth * 0.068f).coerceIn(0f, 0.24f)
-        val alpha = if (depth > rearLayers + 0.5f) {
-            0f
-        } else if (depth > rearLayers) {
-            (1f - (depth - rearLayers) * 2f).coerceIn(0f, 1f)
+    if (pageOffset < -0.0005f) {
+        val t = (-pageOffset).coerceIn(0f, 1f)
+        val arc = sin(PI * t).toFloat()
+        // Adaptive high lift clears the emerging card's top edge at apex (t = 0.5) for 2, 3, and 4+ cards
+        val effectiveLiftDp = 182f - frontYDp * 0.45f
+        val baseY = lerpFloat(frontYDp, 0f, t)
+        val y = baseY - arc * effectiveLiftDp
+        val scale = (lerpFloat(1f, rearScale, t) - arc * 0.04f).coerceIn(0.80f, 1f)
+        val dim = lerpFloat(0f, rearDim, t)
+        val z = if (t < 0.5f) 42f else 4f
+        val alpha = if (totalCards > rearLayers + 1 && t > 0.72f) {
+            lerpFloat(1f, 0f, (t - 0.72f) / 0.28f)
         } else {
             1f
         }
-        return CircularDeckCardPose(
+        return VerticalArcCardPose(
             offsetYDp = y,
             scale = scale,
             alpha = alpha,
-            zIndex = 30f - clampedDepth * 5f,
+            zIndex = z,
             dimAlpha = dim,
-            rotationXDeg = 0f
+            rotationXDeg = -arc * 10f
         )
     }
 
-    if (clampedPhase > 0.0005f) {
-        val t = clampedPhase
-        if (circularDepth == 0) {
-            return if (t <= 0.50f) {
-                // Phase 1: Lift monotonically upward with finger and dissolve cleanly to alpha=0 before Z-swap
-                val u = (t / 0.50f).coerceIn(0f, 1f)
-                val liftEase = sin(PI * 0.5 * u).toFloat()
-                val y = frontY - liftEase * arcLiftDp
-                val scale = lerpFloat(1f, 0.92f, u)
-                val dim = lerpFloat(0f, 0.08f, u)
-                val alpha = 1f - smoothstep(0.32f, 0.98f, u)
-                CircularDeckCardPose(
-                    offsetYDp = y,
-                    scale = scale,
-                    alpha = alpha,
-                    zIndex = 42f,
-                    dimAlpha = dim,
-                    rotationXDeg = -liftEase * 6.5f
-                )
-            } else {
-                // Phase 2: Z-handoff already completed at alpha=0; quietly settle into rear peeking slot
-                val v = ((t - 0.50f) / 0.50f).coerceIn(0f, 1f)
-                val showInRearSlot = totalCards <= rearLayers + 1
-                if (showInRearSlot) {
-                    val settle = 1f - (1f - v) * (1f - v)
-                    val y = lerpFloat(-14f, 0f, settle)
-                    val scale = lerpFloat(rearScale * 0.96f, rearScale, settle)
-                    val alpha = smoothstep(0.16f, 0.92f, v)
-                    CircularDeckCardPose(
-                        offsetYDp = y,
-                        scale = scale,
-                        alpha = alpha,
-                        zIndex = 4f,
-                        dimAlpha = rearDim,
-                        rotationXDeg = 0f
-                    )
-                } else {
-                    CircularDeckCardPose(
-                        offsetYDp = 0f,
-                        scale = rearScale,
-                        alpha = 0f,
-                        zIndex = 4f,
-                        dimAlpha = rearDim,
-                        rotationXDeg = 0f
-                    )
-                }
-            }
-        }
-        // All remaining cards smoothly glide forward by `t` slots
-        return restPoseForDepth(circularDepth.toFloat() - t)
+    val clampedDepth = pageOffset.coerceIn(0f, rearLayers.toFloat() + 0.6f)
+    val y = (frontYDp - clampedDepth * layerStepDp).coerceAtLeast(0f)
+    val scale = (1f - clampedDepth * 0.052f).coerceIn(0.82f, 1f)
+    val dim = (clampedDepth * 0.068f).coerceIn(0f, 0.24f)
+    val alpha = when {
+        pageOffset > rearLayers + 0.5f -> 0f
+        pageOffset > rearLayers -> (1f - (pageOffset - rearLayers) * 2f).coerceIn(0f, 1f)
+        else -> 1f
     }
 
-    // At rest
-    return restPoseForDepth(circularDepth.toFloat())
+    return VerticalArcCardPose(
+        offsetYDp = y,
+        scale = scale,
+        alpha = alpha,
+        zIndex = 30f - clampedDepth * 5f,
+        dimAlpha = dim,
+        rotationXDeg = 0f
+    )
+}
+
+/**
+ * Computes the 3D side-arc loop-back pose for a card at slot `k` (`pageOffset = k - localPhase`)
+ * in the **Horizontal Right-Stacked Deck**:
+ * - `pageOffset == 0f`: front card flush on the left (`x = 0dp`, `scale = 1f`).
+ * - `pageOffset > 0f`: up to 3 rear cards neatly stacked to the right with exact scale-compensated
+ *   [layerStepDp] peeking strips.
+ * - `pageOffset ∈ (-1f, 0f)`: front card swings smoothly LEFT along a 3D arc (`t = -pageOffset`),
+ *   clears the deck edge before handing off `zIndex` at `t = 0.50f`, and tucks gracefully back into
+ *   the rear-most right slot (or exact reverse when swiping right to bring the rear card forward).
+ */
+fun computeHorizontalArcDeckPose(
+    pageOffset: Float,
+    totalCards: Int,
+    cardWidthDp: Float = 319f,
+    layerStepDp: Float = 14f
+): HorizontalArcCardPose {
+    if (totalCards <= 0) {
+        return HorizontalArcCardPose(0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f)
+    }
+    if (totalCards == 1) {
+        return HorizontalArcCardPose(0f, 0f, 1f, 1f, 30f, 0f, 0f, 0f)
+    }
+
+    val rearLayers = visibleStackedRearLayers(totalCards)
+    val rearScale = (1f - rearLayers * 0.052f).coerceIn(0.82f, 1f)
+    val rearDim = (rearLayers * 0.068f).coerceAtMost(0.24f)
+    val rearX = rearLayers * layerStepDp + cardWidthDp * (1f - rearScale) * 0.5f
+
+    if (pageOffset < -0.0005f) {
+        val t = (-pageOffset).coerceIn(0f, 1f)
+        val arc = sin(PI * t).toFloat()
+        val baseX = lerpFloat(0f, rearX, t)
+        val swingLeftDp = cardWidthDp * 0.88f
+        val x = baseX - arc * swingLeftDp
+        val y = -arc * 16f
+        val scale = (lerpFloat(1f, rearScale, t) - arc * 0.04f).coerceIn(0.80f, 1f)
+        val dim = lerpFloat(0f, rearDim, t)
+        val z = if (t < 0.5f) 42f else 4f
+        val alpha = if (totalCards > rearLayers + 1 && t > 0.72f) {
+            lerpFloat(1f, 0f, (t - 0.72f) / 0.28f)
+        } else {
+            1f
+        }
+        return HorizontalArcCardPose(
+            offsetXDp = x,
+            offsetYDp = y,
+            scale = scale,
+            alpha = alpha,
+            zIndex = z,
+            dimAlpha = dim,
+            rotationYDeg = -arc * 16f,
+            rotationZDeg = -arc * 4.5f
+        )
+    }
+
+    val clampedDepth = pageOffset.coerceIn(0f, rearLayers.toFloat() + 0.6f)
+    val scale = (1f - clampedDepth * 0.052f).coerceIn(0.82f, 1f)
+    val scaleRightEdgeComp = cardWidthDp * (1f - scale) * 0.5f
+    val x = clampedDepth * layerStepDp + scaleRightEdgeComp
+    val dim = (clampedDepth * 0.068f).coerceIn(0f, 0.24f)
+    val alpha = when {
+        pageOffset > rearLayers + 0.5f -> 0f
+        pageOffset > rearLayers -> (1f - (pageOffset - rearLayers) * 2f).coerceIn(0f, 1f)
+        else -> 1f
+    }
+
+    return HorizontalArcCardPose(
+        offsetXDp = x,
+        offsetYDp = 0f,
+        scale = scale,
+        alpha = alpha,
+        zIndex = 30f - clampedDepth * 5f,
+        dimAlpha = dim,
+        rotationYDeg = 0f,
+        rotationZDeg = 0f
+    )
 }

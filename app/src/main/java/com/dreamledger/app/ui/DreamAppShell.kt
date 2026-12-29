@@ -126,6 +126,7 @@ private val ScalePredictivePopTransition: NavTransition = navGraphicsTransition(
 fun DreamAppShell(
     preferences: UserPreferences,
     maxRefreshRateHz: Int,
+    preferencesLoaded: Boolean = true,
     pendingDeepLinkUri: String? = null,
     onConsumeDeepLink: () -> Unit = {}
 ) {
@@ -163,7 +164,10 @@ fun DreamAppShell(
 
     val isOnMainRoute = backStack.size <= 1
     val onboardingRegistry = remember { OnboardingAnchorRegistry() }
-    val showOnboarding = (manualOnboardingReplay || (!preferences.onboardingCompleted && !onboardingDismissedThisSession)) &&
+    val showOnboarding = (
+        manualOnboardingReplay ||
+            (preferencesLoaded && !preferences.onboardingCompleted && !onboardingDismissedThisSession)
+        ) &&
         isOnMainRoute &&
         !showEditor &&
         !showNaturalSheet
@@ -316,6 +320,7 @@ fun DreamAppShell(
                                             maxRefreshRateHz = maxRefreshRateHz,
                                             bottomContentPadding = bottomDockClearance,
                                             scrollToDataSectionSignal = scrollSettingsToDataSignal,
+                                            onConsumeScrollToDataSignal = { scrollSettingsToDataSignal = 0 },
                                             onOpenSubPage = { page -> pushRoute(page.toNavRoute()) }
                                         )
                                     }
@@ -377,6 +382,9 @@ fun DreamAppShell(
                             onOpenChangelog = { pushRoute(DreamRoute.Changelog) },
                             onOpenOpenSource = { pushRoute(DreamRoute.OpenSource) },
                             onReplayOnboarding = {
+                                scrollSettingsToDataSignal = 0
+                                onboardingRegistry.remove(OnboardingTarget.ASSETS_WALLET_DECK)
+                                onboardingRegistry.remove(OnboardingTarget.SETTINGS_DATA_CARD)
                                 popToMain()
                                 selectedTab = DreamTab.LEDGER
                                 manualOnboardingReplay = true
@@ -414,9 +422,12 @@ fun DreamAppShell(
                         onboardingForceWalletPreview = (step.target == OnboardingTarget.ASSETS_WALLET_DECK)
                         if (step.target == OnboardingTarget.SETTINGS_DATA_CARD) {
                             scrollSettingsToDataSignal++
+                        } else {
+                            scrollSettingsToDataSignal = 0
                         }
                     },
                     onFinish = {
+                        scrollSettingsToDataSignal = 0
                         onboardingForceWalletPreview = false
                         manualOnboardingReplay = false
                         onboardingDismissedThisSession = true

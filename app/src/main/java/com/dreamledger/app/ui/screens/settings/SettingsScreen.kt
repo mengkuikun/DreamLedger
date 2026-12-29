@@ -94,6 +94,7 @@ fun SettingsScreen(
     maxRefreshRateHz: Int,
     bottomContentPadding: Dp,
     scrollToDataSectionSignal: Int = 0,
+    onConsumeScrollToDataSignal: () -> Unit = {},
     onOpenSubPage: (SettingsSubPage) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -104,9 +105,16 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val hasPendingUpdateBanner = state.hasUpdateBadge && state.appUpdate.availableRelease != null
+    val dataSectionIndex = if (hasPendingUpdateBanner) 3 else 2
+
     LaunchedEffect(scrollToDataSectionSignal) {
         if (scrollToDataSectionSignal > 0) {
-            listState.animateScrollToItem(index = 2)
+            try {
+                listState.animateScrollToItem(index = dataSectionIndex)
+            } finally {
+                onConsumeScrollToDataSignal()
+            }
         }
     }
 
@@ -177,13 +185,19 @@ fun SettingsScreen(
     ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                val (fileName, bytes) = withContext(Dispatchers.IO) {
-                    val name = resolveDisplayFileName(context, uri)
-                    val data = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    name to data
+                val readResult = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val name = resolveDisplayFileName(context, uri)
+                        val data = context.contentResolver.openInputStream(uri)
+                            ?.use { it.readBytes() }
+                            ?: throw java.io.IOException("无法读取所选账单文件")
+                        name to data
+                    }
                 }
-                if (bytes != null) {
+                readResult.onSuccess { (fileName, bytes) ->
                     viewModel.parseExternalBillFile(bytes, fileName)
+                }.onFailure { err ->
+                    viewModel.showStatusMessage("读取账单文件失败：${err.message ?: "文件不可读"}")
                 }
             }
         }
@@ -195,12 +209,22 @@ fun SettingsScreen(
         if (uri != null) {
             scope.launch {
                 val logText = viewModel.exportDiagnosticLogs()
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.use { stream ->
-                        stream.write(logText.toByteArray(Charsets.UTF_8))
+                val writeResult = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val bytes = logText.toByteArray(Charsets.UTF_8)
+                        val stream = context.contentResolver.openOutputStream(uri)
+                            ?: throw java.io.IOException("无法打开日志导出输出流")
+                        stream.use { out ->
+                            out.write(bytes)
+                            out.flush()
+                        }
                     }
                 }
-                viewModel.showStatusMessage("诊断日志已导出")
+                writeResult.onSuccess {
+                    viewModel.showStatusMessage("诊断日志已导出")
+                }.onFailure { err ->
+                    viewModel.showStatusMessage("导出诊断日志失败：${err.message ?: "写入异常"}")
+                }
             }
         }
     }

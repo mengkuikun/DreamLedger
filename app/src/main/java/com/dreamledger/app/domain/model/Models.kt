@@ -189,6 +189,11 @@ enum class AutoUpdateCheckMode(val title: String, val summary: String) {
     )
 }
 
+enum class WalletDeckOrientation(val label: String) {
+    VERTICAL("上下"),
+    HORIZONTAL("左右")
+}
+
 @Immutable
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -207,6 +212,7 @@ data class UserPreferences(
     val monthlyBudgetCents: Long = 0L,
     val privacyMaskEnabled: Boolean = false,
     val assetsWalletViewEnabled: Boolean = true,
+    val walletDeckOrientation: WalletDeckOrientation = WalletDeckOrientation.VERTICAL,
     val subPageTransitionStyle: SubPageTransitionStyle = SubPageTransitionStyle.KERNELSU_REVEAL,
     val autoUpdateCheckMode: AutoUpdateCheckMode = AutoUpdateCheckMode.OFF,
     val receivePreReleaseUpdates: Boolean = false,

@@ -121,8 +121,8 @@ val DreamOnboardingSteps: List<OnboardingStepSpec> = listOf(
         id = "assets_wallet",
         requiredTab = DreamTab.ASSETS,
         target = OnboardingTarget.ASSETS_WALLET_DECK,
-        title = "实体卡包 · 圆弧上下切卡",
-        description = "上下滑动或轻点后方卡片即可循环翻牌切换账户，下方实时展示快捷操作与最近 3 笔流水；点击右上角按钮可随时切换分组列表。",
+        title = "实体卡包 · 3D 循环切卡",
+        description = "滑动或轻点后方卡缘即可循环翻牌切换账户，支持上下/左右一键切换方向，下方实时展示快捷操作与最近 3 笔流水；点右上角可切换分组列表。",
         iconRes = LucideR.drawable.lucide_ic_wallet_cards
     ),
     OnboardingStepSpec(

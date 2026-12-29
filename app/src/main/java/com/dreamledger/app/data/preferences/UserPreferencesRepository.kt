@@ -14,6 +14,7 @@ import com.dreamledger.app.domain.model.GlassMode
 import com.dreamledger.app.domain.model.SubPageTransitionStyle
 import com.dreamledger.app.domain.model.ThemeMode
 import com.dreamledger.app.domain.model.UserPreferences
+import com.dreamledger.app.domain.model.WalletDeckOrientation
 import com.dreamledger.app.domain.util.SemVer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -47,6 +48,7 @@ class UserPreferencesRepository @Inject constructor(
         val MONTHLY_BUDGET_CENTS = longPreferencesKey("monthly_budget_cents")
         val PRIVACY_MASK_ENABLED = booleanPreferencesKey("privacy_mask_enabled")
         val ASSETS_WALLET_VIEW_ENABLED = booleanPreferencesKey("assets_wallet_view_enabled")
+        val WALLET_DECK_ORIENTATION = stringPreferencesKey("wallet_deck_orientation")
         val PREDICTIVE_BACK_ENABLED = booleanPreferencesKey("predictive_back_enabled")
         val SUBPAGE_TRANSITION_STYLE = stringPreferencesKey("subpage_transition_style")
         val AUTO_CHECK_UPDATES_ENABLED = booleanPreferencesKey("auto_check_updates_enabled")
@@ -108,6 +110,9 @@ class UserPreferencesRepository @Inject constructor(
             monthlyBudgetCents = (prefs[Keys.MONTHLY_BUDGET_CENTS] ?: 0L).coerceAtLeast(0L),
             privacyMaskEnabled = prefs[Keys.PRIVACY_MASK_ENABLED] ?: false,
             assetsWalletViewEnabled = prefs[Keys.ASSETS_WALLET_VIEW_ENABLED] ?: true,
+            walletDeckOrientation = prefs[Keys.WALLET_DECK_ORIENTATION]
+                ?.let { runCatching { WalletDeckOrientation.valueOf(it) }.getOrNull() }
+                ?: WalletDeckOrientation.VERTICAL,
             subPageTransitionStyle = transitionStyle,
             autoUpdateCheckMode = autoUpdateMode,
             receivePreReleaseUpdates = prefs[Keys.RECEIVE_PRERELEASE_UPDATES] ?: defaultReceivePreReleases,
@@ -177,6 +182,10 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setAssetsWalletViewEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.ASSETS_WALLET_VIEW_ENABLED] = enabled }
+    }
+
+    suspend fun setWalletDeckOrientation(orientation: WalletDeckOrientation) {
+        dataStore.edit { it[Keys.WALLET_DECK_ORIENTATION] = orientation.name }
     }
 
     suspend fun setSubPageTransitionStyle(style: SubPageTransitionStyle) {

@@ -47,6 +47,12 @@ class OnboardingAnchorRegistry {
         }
     }
 
+    fun remove(target: OnboardingTarget) {
+        if (anchors.remove(target) != null && isCapturing) {
+            revision++
+        }
+    }
+
     fun get(target: OnboardingTarget): Rect? {
         // Touch revision so active SpotlightOverlay recalculates when bounds settle
         @Suppress("UNUSED_EXPRESSION")

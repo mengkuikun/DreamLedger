@@ -37,9 +37,11 @@ class MainActivity : ComponentActivity() {
         HighRefreshRateController.applyPreferredRefreshRate(this, enableHighRefreshRate = true)
 
         setContent {
-            val preferences by preferencesRepository.preferencesFlow.collectAsStateWithLifecycle(
-                initialValue = UserPreferences()
+            val loadedPreferences by preferencesRepository.preferencesFlow.collectAsStateWithLifecycle(
+                initialValue = null
             )
+            val preferences = loadedPreferences ?: UserPreferences()
+            val preferencesLoaded = loadedPreferences != null
             val pendingDeepLink by pendingDeepLinkFlow.collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
             val isDark = when (preferences.themeMode) {
@@ -73,6 +75,7 @@ class MainActivity : ComponentActivity() {
             DreamTheme(preferences = preferences) {
                 DreamAppShell(
                     preferences = preferences,
+                    preferencesLoaded = preferencesLoaded,
                     maxRefreshRateHz = maxRefreshRateHz,
                     pendingDeepLinkUri = pendingDeepLink,
                     onConsumeDeepLink = { pendingDeepLinkFlow.value = null }

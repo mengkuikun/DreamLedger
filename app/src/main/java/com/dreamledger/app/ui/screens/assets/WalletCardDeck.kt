@@ -1,19 +1,24 @@
 package com.dreamledger.app.ui.screens.assets
 
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.ScrollScope
+import androidx.compose.foundation.gestures.TargetedFlingBehavior
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,13 +26,18 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -43,8 +53,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -59,6 +67,7 @@ import com.dreamledger.app.domain.model.AccountModel
 import com.dreamledger.app.domain.model.AccountType
 import com.dreamledger.app.domain.model.TransactionRecord
 import com.dreamledger.app.domain.model.TransactionType
+import com.dreamledger.app.domain.model.WalletDeckOrientation
 import com.dreamledger.app.domain.util.MoneyFormatter
 import com.dreamledger.app.ui.components.kernelsu.CategoryIconBadge
 import com.dreamledger.app.ui.components.kernelsu.DreamSectionCard
@@ -81,13 +90,39 @@ import kotlin.math.roundToInt
 
 private val walletTxDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 
+private val WalletDeckSnapSpringSpec = spring<Float>(
+    dampingRatio = 0.86f,
+    stiffness = 125f
+)
+
 /**
- * Interactive Circular-Arc Flip Card Deck for Assets:
- * - Compact stacked cards at top (showing up to 3 subtle peeking rear layers).
- * - Swiping UP/DOWN smoothly flips cards over a sinusoidal top arc with infinite wrap-around and
- *   crisp haptic ticks, all rendered inside `graphicsLayer` at 120/144Hz.
- * - Live always-visible quick actions & recent 3 transactions below react immediately to whichever
- *   account card is currently in front (zero extra tap needed!).
+ * Caps incoming fling velocity strictly above Compose's 400.dp fling commit threshold so fast
+ * flicks always advance reliably while still gliding through a full, visible ~360-420ms 3D arc.
+ */
+private class VelocityCappedTargetedFlingBehavior(
+    private val delegate: TargetedFlingBehavior,
+    private val maxVelocityPxPerSec: Float
+) : TargetedFlingBehavior {
+    override suspend fun ScrollScope.performFling(
+        initialVelocity: Float,
+        onRemainingDistanceUpdated: (Float) -> Unit
+    ): Float {
+        val capped = initialVelocity.coerceIn(-maxVelocityPxPerSec, maxVelocityPxPerSec)
+        return with(delegate) {
+            performFling(capped, onRemainingDistanceUpdated)
+        }
+    }
+}
+
+/**
+ * Dual-mode Official-Pager 3D High-Arc Loop-Back Stacked Wallet Card Deck for Assets:
+ * - **Vertical Stacked Deck (`VerticalPager`)**: Up to 3 peeking rear layers above the front card
+ *   (4 cards visible), unclipped 3D top-arc loop-back physics (swipe UP = next, DOWN = previous),
+ *   strict z-handoff at apex, and velocity-capped spring inertia for smooth 120Hz/144Hz arcs.
+ * - **Horizontal Stacked Deck (`HorizontalPager`)**: Up to 3 scale-compensated peeking rear layers
+ *   to the right, 3D side-arc loop-back physics (swipe LEFT = next, RIGHT = previous).
+ * - One-tap persisted toggle (`上下` / `左右`) lets users switch seamlessly without losing the
+ *   currently selected account card.
  */
 @Composable
 fun WalletCardDeck(
@@ -97,6 +132,8 @@ fun WalletCardDeck(
     privacyMaskEnabled: Boolean,
     activeAccountId: Long?,
     recentTransactions: List<TransactionRecord>,
+    deckOrientation: WalletDeckOrientation = WalletDeckOrientation.VERTICAL,
+    onToggleDeckOrientation: () -> Unit = {},
     onActiveAccountChange: (Long?) -> Unit,
     onEditAccount: (AccountModel) -> Unit,
     onQuickTransfer: (Long) -> Unit,
@@ -158,242 +195,360 @@ fun WalletCardDeck(
         return
     }
 
-    // Single continuous position Animatable eliminates stale MutableIntState closures in pointerInput
-    // and guarantees pixel-continuous transitions with zero snapTo(0f) 1-frame flashes.
-    val deckPosition = remember {
-        Animatable(
-            (accounts.indexOfFirst { it.id == activeAccountId }.takeIf { it >= 0 } ?: 0).toFloat()
-        )
-    }
-    var activeTargetPosition by remember { mutableStateOf<Int?>(null) }
-
     val accountIds = remember(accounts) { accounts.map { it.id } }
-    val currentAccounts by rememberUpdatedState(accounts)
-    val currentActiveAccountId by rememberUpdatedState(activeAccountId)
-
-    LaunchedEffect(accountIds) {
-        activeTargetPosition = null
-        val preferredIndex = currentAccounts.indexOfFirst { it.id == currentActiveAccountId }
-            .takeIf { it >= 0 } ?: 0
-        deckPosition.snapTo(preferredIndex.toFloat())
-    }
-
-    val currentPos = deckPosition.value
-    val (baseIndex, phase) = decomposeDeckPosition(currentPos, accounts.size)
-    val safeFrontIndex = wrapCardIndex(currentPos.roundToInt(), accounts.size)
-    val frontAccount = accounts[safeFrontIndex]
-
-    // Keep AssetsViewModel observing the currently visible front card's recent transactions
-    LaunchedEffect(frontAccount.id) {
-        if (activeAccountId != frontAccount.id) {
-            onActiveAccountChange(frontAccount.id)
-        }
-    }
-
     val cardHeightDp = 186f
-    val layerStepDp = 22f
-    val rearLayers = visibleRearLayers(accounts.size)
-    val deckBoxHeightDp = cardHeightDp + rearLayers * layerStepDp + 8f
-    val dragPixelsPerFlip = with(density) { 148.dp.toPx() }
+    val verticalLayerStepDp = 22f
+    val horizontalLayerStepDp = 14f
 
-    fun animateToPosition(targetInt: Int) {
-        activeTargetPosition = targetInt
-        scope.launch {
-            try {
-                deckPosition.animateTo(
-                    targetValue = targetInt.toFloat(),
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
-                )
-            } finally {
-                if (activeTargetPosition == targetInt) {
-                    activeTargetPosition = null
-                }
+    key(accountIds, deckOrientation) {
+        val initialCardIndex = remember {
+            accounts.indexOfFirst { it.id == activeAccountId }.takeIf { it >= 0 } ?: 0
+        }
+        val totalPages = if (accounts.size > 1) WALLET_VIRTUAL_PAGE_COUNT else 1
+        val initialPage = computeInitialVirtualPage(initialCardIndex, accounts.size)
+        val pagerState = rememberPagerState(initialPage = initialPage) { totalPages }
+
+        var lastHapticPage by remember { mutableIntStateOf(initialPage) }
+        LaunchedEffect(pagerState.settledPage) {
+            if (pagerState.settledPage != lastHapticPage) {
+                lastHapticPage = pagerState.settledPage
+                currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             }
         }
-    }
 
-    fun animateFlipBy(stepDirection: Int) {
-        if (currentAccounts.size <= 1) return
-        val baseTarget = activeTargetPosition ?: deckPosition.value.roundToInt()
-        animateToPosition(baseTarget + stepDirection)
-    }
+        val safeFrontIndex = wrapCardIndex(pagerState.currentPage, accounts.size)
+        val frontAccount = accounts[safeFrontIndex]
 
-    val currentAnimateToPosition by rememberUpdatedState(::animateToPosition)
+        // Keep AssetsViewModel observing the currently visible front card's recent transactions
+        LaunchedEffect(frontAccount.id) {
+            if (activeAccountId != frontAccount.id) {
+                onActiveAccountChange(frontAccount.id)
+            }
+        }
 
-    Column(
-        modifier = modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        // Dedicated circular flip-deck stage (owns vertical drag gestures exclusively!)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(deckBoxHeightDp.dp)
-                .then(deckStageModifier)
-                .pointerInput(dragPixelsPerFlip) {
-                    val velocityTracker = VelocityTracker()
-                    var dragAnchor = 0f
-                    var accumulatedDragPx = 0f
-                    var currentDelta = 0f
-                    var apexTickEmitted = false
-                    detectVerticalDragGestures(
-                        onDragStart = {
-                            if (currentAccounts.size <= 1) return@detectVerticalDragGestures
-                            velocityTracker.resetTracking()
-                            apexTickEmitted = false
-                            activeTargetPosition = null
-                            val currentVal = deckPosition.value
-                            dragAnchor = currentVal.roundToInt().toFloat()
-                            currentDelta = (currentVal - dragAnchor).coerceIn(-0.99f, 0.99f)
-                            accumulatedDragPx = -currentDelta * dragPixelsPerFlip
-                            scope.launch { deckPosition.stop() }
-                        },
-                        onVerticalDrag = { change, dragAmount ->
-                            if (currentAccounts.size <= 1) return@detectVerticalDragGestures
-                            change.consume()
-                            velocityTracker.addPosition(change.uptimeMillis, change.position)
-                            accumulatedDragPx += dragAmount
-                            val rawDelta = -accumulatedDragPx / dragPixelsPerFlip
-                            currentDelta = dampDeckDragDelta(rawDelta)
-                            if (!apexTickEmitted && abs(currentDelta) >= 0.50f) {
-                                apexTickEmitted = true
-                                currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                            val nextPos = dragAnchor + currentDelta
-                            scope.launch { deckPosition.snapTo(nextPos) }
-                        },
-                        onDragEnd = {
-                            if (currentAccounts.size <= 1) return@detectVerticalDragGestures
-                            val velPx = velocityTracker.calculateVelocity().y
-                            val velCards = -velPx / dragPixelsPerFlip
-                            val commitDir = shouldCommitDeckFlip(currentDelta, velCards)
-                            if (commitDir != 0 && !apexTickEmitted) {
-                                currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                            currentAnimateToPosition(dragAnchor.roundToInt() + commitDir)
-                        },
-                        onDragCancel = {
-                            if (currentAccounts.size <= 1) return@detectVerticalDragGestures
-                            currentAnimateToPosition(dragAnchor.roundToInt())
-                        }
-                    )
-                }
+        val toggleIconRotation by animateFloatAsState(
+            targetValue = if (deckOrientation == WalletDeckOrientation.VERTICAL) 90f else 0f,
+            animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium),
+            label = "deck_orientation_icon_rot"
+        )
+
+        val baseFlingBehavior = PagerDefaults.flingBehavior(
+            state = pagerState,
+            pagerSnapDistance = PagerSnapDistance.atMost(1),
+            decayAnimationSpec = remember { exponentialDecay(frictionMultiplier = 24f) },
+            snapAnimationSpec = WalletDeckSnapSpringSpec,
+            snapPositionalThreshold = 0.30f
+        )
+        val maxFlingVelocityPx = with(density) { 550.dp.toPx() }
+        val deckFlingBehavior = remember(baseFlingBehavior, maxFlingVelocityPx) {
+            VelocityCappedTargetedFlingBehavior(
+                delegate = baseFlingBehavior,
+                maxVelocityPxPerSec = maxFlingVelocityPx
+            )
+        }
+
+        val rearLayers = visibleStackedRearLayers(accounts.size)
+        val continuousPage = pagerState.currentPage + pagerState.currentPageOffsetFraction
+        val (floorPage, localPhase) = decomposeContinuousPagerPosition(continuousPage)
+        val visibleSlotCount = minOf(accounts.size, rearLayers + 2)
+
+        Column(
+            modifier = modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            accounts.forEachIndexed { rawIndex, account ->
-                val circularDepth = wrapCardIndex(rawIndex - baseIndex, accounts.size)
-                val keepComposed = circularDepth <= rearLayers + 1 || circularDepth == accounts.size - 1
-                if (keepComposed) {
-                    val pose = computeCircularDeckCardPose(
-                        circularDepth = circularDepth,
-                        totalCards = accounts.size,
-                        phase = phase,
-                        layerStepDp = layerStepDp
-                    )
-                    key(account.id) {
-                        PhysicalWalletCard(
-                            account = account,
-                            totalPositiveAssetsCents = totalPositiveAssetsCents,
-                            currencySymbol = currencySymbol,
-                            privacyMaskEnabled = privacyMaskEnabled,
-                            dimAlpha = pose.dimAlpha,
-                            clickEnabled = pose.alpha > 0.25f,
-                            onClick = {
-                                currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                if (rawIndex == safeFrontIndex) {
-                                    onEditAccount(account)
-                                } else {
-                                    // Tapping any peeking rear card smoothly flips directly to it
-                                    val forwardSteps = wrapCardIndex(rawIndex - safeFrontIndex, accounts.size)
-                                    val shortestStep = if (forwardSteps <= accounts.size / 2) {
-                                        forwardSteps
-                                    } else {
-                                        forwardSteps - accounts.size
-                                    }
-                                    if (abs(shortestStep) == 1) {
-                                        animateFlipBy(shortestStep)
-                                    } else {
-                                        activeTargetPosition = null
-                                        scope.launch { deckPosition.snapTo(rawIndex.toFloat()) }
-                                    }
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(cardHeightDp.dp)
-                                .zIndex(pose.zIndex)
-                                .graphicsLayer {
-                                    translationY = with(density) { pose.offsetYDp.dp.toPx() }
-                                    scaleX = pose.scale
-                                    scaleY = pose.scale
-                                    rotationX = pose.rotationXDeg
-                                    cameraDistance = 14f * density.density
-                                    alpha = pose.alpha
-                                }
+            if (deckOrientation == WalletDeckOrientation.VERTICAL) {
+                val frontYDp = rearLayers * verticalLayerStepDp
+                val deckBoxHeightDp = cardHeightDp + frontYDp + 8f
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(deckBoxHeightDp.dp)
+                        .zIndex(10f)
+                        .then(deckStageModifier)
+                ) {
+                    // Layer 1: Unclipped 3D high-arc loop-back stacked cards (up to 4 cards visible)
+                    for (slotK in 0 until visibleSlotCount) {
+                        val vPage = floorPage + slotK
+                        val pageOffset = slotK.toFloat() - localPhase
+                        val pose = computeVerticalArcDeckPose(
+                            pageOffset = pageOffset,
+                            totalCards = accounts.size,
+                            layerStepDp = verticalLayerStepDp
                         )
+                        if (pose.alpha > 0.01f) {
+                            val cardAccount = accounts[wrapCardIndex(vPage, accounts.size)]
+                            key(cardAccount.id) {
+                                PhysicalWalletCard(
+                                    account = cardAccount,
+                                    totalPositiveAssetsCents = totalPositiveAssetsCents,
+                                    currencySymbol = currencySymbol,
+                                    privacyMaskEnabled = privacyMaskEnabled,
+                                    dimAlpha = pose.dimAlpha,
+                                    clickEnabled = false,
+                                    onClick = {},
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(cardHeightDp.dp)
+                                        .zIndex(pose.zIndex)
+                                        .graphicsLayer {
+                                            translationY = with(density) { pose.offsetYDp.dp.toPx() }
+                                            scaleX = pose.scale
+                                            scaleY = pose.scale
+                                            rotationX = pose.rotationXDeg
+                                            cameraDistance = 14f * density.density
+                                            alpha = pose.alpha
+                                        }
+                                )
+                            }
+                        }
+                    }
+
+                    // Layer 2: Official Compose VerticalPager on top (zIndex 50f) owns bidirectional drag, fling & taps
+                    VerticalPager(
+                        state = pagerState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(50f),
+                        flingBehavior = deckFlingBehavior,
+                        userScrollEnabled = accounts.size > 1,
+                        key = { it }
+                    ) { page ->
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (frontYDp > 0f && accounts.size > 1) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(frontYDp.dp)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) {
+                                            scope.launch {
+                                                pagerState.animateScrollToPage(
+                                                    page = (pagerState.currentPage + 1).coerceAtMost(totalPages - 1),
+                                                    animationSpec = WalletDeckSnapSpringSpec
+                                                )
+                                            }
+                                        }
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {
+                                        currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onEditAccount(accounts[wrapCardIndex(page, accounts.size)])
+                                    }
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Horizontal Right-Stacked 3D Side-Arc Loop-Back Deck powered by official HorizontalPager
+                val rightPeekTotalDp = rearLayers * horizontalLayerStepDp
+
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height((cardHeightDp + 18f).dp)
+                        .zIndex(10f)
+                        .then(deckStageModifier)
+                ) {
+                    val cardWidthDp = (maxWidth.value - rightPeekTotalDp).coerceAtLeast(220f)
+
+                    // Layer 1: Unclipped 3D right-stacked cards with exact peeking strips & side-arc loop-back
+                    for (slotK in 0 until visibleSlotCount) {
+                        val hPage = floorPage + slotK
+                        val pageOffset = slotK.toFloat() - localPhase
+                        val pose = computeHorizontalArcDeckPose(
+                            pageOffset = pageOffset,
+                            totalCards = accounts.size,
+                            cardWidthDp = cardWidthDp,
+                            layerStepDp = horizontalLayerStepDp
+                        )
+                        if (pose.alpha > 0.01f) {
+                            val cardAccount = accounts[wrapCardIndex(hPage, accounts.size)]
+                            key(cardAccount.id) {
+                                PhysicalWalletCard(
+                                    account = cardAccount,
+                                    totalPositiveAssetsCents = totalPositiveAssetsCents,
+                                    currencySymbol = currencySymbol,
+                                    privacyMaskEnabled = privacyMaskEnabled,
+                                    dimAlpha = pose.dimAlpha,
+                                    clickEnabled = false,
+                                    onClick = {},
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .width(cardWidthDp.dp)
+                                        .height(cardHeightDp.dp)
+                                        .zIndex(pose.zIndex)
+                                        .graphicsLayer {
+                                            translationX = with(density) { pose.offsetXDp.dp.toPx() }
+                                            translationY = with(density) { pose.offsetYDp.dp.toPx() }
+                                            scaleX = pose.scale
+                                            scaleY = pose.scale
+                                            rotationY = pose.rotationYDeg
+                                            rotationZ = pose.rotationZDeg
+                                            cameraDistance = 14f * density.density
+                                            alpha = pose.alpha
+                                        }
+                                )
+                            }
+                        }
+                    }
+
+                    // Layer 2: Official Compose HorizontalPager on top (zIndex 50f) owns bidirectional drag, fling & taps
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(50f),
+                        flingBehavior = deckFlingBehavior,
+                        userScrollEnabled = accounts.size > 1,
+                        key = { it }
+                    ) { page ->
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {
+                                        currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onEditAccount(accounts[wrapCardIndex(page, accounts.size)])
+                                    }
+                            )
+                            if (rightPeekTotalDp > 0f && accounts.size > 1) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(rightPeekTotalDp.dp)
+                                        .fillMaxHeight()
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) {
+                                            scope.launch {
+                                                pagerState.animateScrollToPage(
+                                                    page = (pagerState.currentPage + 1).coerceAtMost(totalPages - 1),
+                                                    animationSpec = WalletDeckSnapSpringSpec
+                                                )
+                                            }
+                                        }
+                                )
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        // Compact indicator row showing card index & gesture hint
-        if (accounts.size > 1) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "上下滑动循环翻卡 · 点卡面校准余额",
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(Capsule())
-                        .background(MiuixTheme.colorScheme.surfaceContainer)
-                        .clickable {
-                            currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            animateFlipBy(1)
-                        }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+            // Compact indicator row showing gesture hint, orientation switch pill, and next-card trigger
+            if (accounts.size > 1) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${safeFrontIndex + 1} / ${accounts.size} 下一张",
-                        color = dreamColors.accentBlue,
+                        text = if (deckOrientation == WalletDeckOrientation.VERTICAL) {
+                            "上下翻卡 · 点卡面校准"
+                        } else {
+                            "左右翻卡 · 点卡面校准"
+                        },
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(Capsule())
+                                .background(MiuixTheme.colorScheme.surfaceContainer)
+                                .clickable {
+                                    currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleDeckOrientation()
+                                }
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(LucideR.drawable.lucide_ic_arrow_left_right),
+                                contentDescription = "切换翻卡方向",
+                                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .graphicsLayer { rotationZ = toggleIconRotation }
+                            )
+                            Text(
+                                text = deckOrientation.label,
+                                color = MiuixTheme.colorScheme.onSurface,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(Capsule())
+                                .background(MiuixTheme.colorScheme.surfaceContainer)
+                                .clickable {
+                                    currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    scope.launch {
+                                        pagerState.animateScrollToPage(
+                                            page = (pagerState.currentPage + 1).coerceAtMost(totalPages - 1),
+                                            animationSpec = WalletDeckSnapSpringSpec
+                                        )
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "${safeFrontIndex + 1} / ${accounts.size} 下一张",
+                                color = dreamColors.accentBlue,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
             }
-        }
 
-        // Always-visible live quick actions & recent 3 transactions for the front card
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Crossfade(
-                targetState = frontAccount,
-                animationSpec = tween(180),
-                label = "active_card_detail"
-            ) { activeAcc ->
-                ActiveAccountDetailPanel(
-                    account = activeAcc,
-                    recentTransactions = if (activeAcc.id == activeAccountId) recentTransactions else emptyList(),
-                    currencySymbol = currencySymbol,
-                    privacyMaskEnabled = privacyMaskEnabled,
-                    onEditAccount = { onEditAccount(activeAcc) },
-                    onTransfer = { onQuickTransfer(activeAcc.id) },
-                    onQuickExpense = { onQuickExpense(activeAcc.id) },
-                    onEditTransaction = onEditTransaction
-                )
+            // Always-visible live quick actions & recent 3 transactions for the front card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Crossfade(
+                    targetState = frontAccount,
+                    animationSpec = tween(180),
+                    label = "active_card_detail"
+                ) { activeAcc ->
+                    ActiveAccountDetailPanel(
+                        account = activeAcc,
+                        recentTransactions = if (activeAcc.id == activeAccountId) recentTransactions else emptyList(),
+                        currencySymbol = currencySymbol,
+                        privacyMaskEnabled = privacyMaskEnabled,
+                        onEditAccount = { onEditAccount(activeAcc) },
+                        onTransfer = { onQuickTransfer(activeAcc.id) },
+                        onQuickExpense = { onQuickExpense(activeAcc.id) },
+                        onEditTransaction = onEditTransaction
+                    )
+                }
             }
         }
     }
@@ -472,7 +627,7 @@ fun PhysicalWalletCard(
                     )
                 )
             }
-            .clickable(enabled = clickEnabled, onClick = onClick)
+            .let { base -> if (clickEnabled) base.clickable(onClick = onClick) else base }
     ) {
         Icon(
             painter = painterResource(CategoryIconRegistry.resolve(account.iconKey)),

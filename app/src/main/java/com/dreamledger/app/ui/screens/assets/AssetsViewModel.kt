@@ -8,6 +8,7 @@ import com.dreamledger.app.data.repository.LedgerRepository
 import com.dreamledger.app.domain.model.AccountType
 import com.dreamledger.app.domain.model.AssetsOverview
 import com.dreamledger.app.domain.model.TransactionRecord
+import com.dreamledger.app.domain.model.WalletDeckOrientation
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,6 +33,7 @@ data class AssetsUiState(
     val currencySymbol: String = "¥",
     val privacyMaskEnabled: Boolean = false,
     val walletViewEnabled: Boolean = true,
+    val walletDeckOrientation: WalletDeckOrientation = WalletDeckOrientation.VERTICAL,
     val expandedAccountId: Long? = null,
     val recentTransactions: List<TransactionRecord> = emptyList(),
     val feedbackMessage: String? = null
@@ -70,6 +72,7 @@ class AssetsViewModel @Inject constructor(
             currencySymbol = prefs.currencySymbol,
             privacyMaskEnabled = prefs.privacyMaskEnabled,
             walletViewEnabled = prefs.assetsWalletViewEnabled,
+            walletDeckOrientation = prefs.walletDeckOrientation,
             expandedAccountId = expandedId,
             recentTransactions = recent,
             feedbackMessage = msg
@@ -96,6 +99,17 @@ class AssetsViewModel @Inject constructor(
         expandedAccountId.value = null
         viewModelScope.launch {
             preferencesRepository.setAssetsWalletViewEnabled(next)
+        }
+    }
+
+    fun toggleWalletDeckOrientation() {
+        val next = if (uiState.value.walletDeckOrientation == WalletDeckOrientation.VERTICAL) {
+            WalletDeckOrientation.HORIZONTAL
+        } else {
+            WalletDeckOrientation.VERTICAL
+        }
+        viewModelScope.launch {
+            preferencesRepository.setWalletDeckOrientation(next)
         }
     }
 

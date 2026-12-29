@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.composables.icons.lucide.R as LucideR
 import com.dreamledger.app.domain.model.AccountModel
@@ -289,6 +290,8 @@ fun AssetsScreen(
                     privacyMaskEnabled = masked,
                     activeAccountId = state.expandedAccountId,
                     recentTransactions = state.recentTransactions,
+                    deckOrientation = state.walletDeckOrientation,
+                    onToggleDeckOrientation = viewModel::toggleWalletDeckOrientation,
                     onActiveAccountChange = viewModel::setExpandedAccount,
                     onEditAccount = { acc ->
                         editingAccount = acc
@@ -308,6 +311,7 @@ fun AssetsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
+                        .zIndex(2f)
                 )
             }
         } else {
