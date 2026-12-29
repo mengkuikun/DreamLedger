@@ -7,11 +7,10 @@
 ## 1. 当前代码与发布基线
 
 - **仓库**：`mengkuikun/DreamLedger`（**Public 公开仓库**，开源协议 **Apache-2.0**，见 [`LICENSE`](LICENSE)）
-- **分支与最新功能提交**：`main` @ `f8e48b0`（含紧随其后的 `HANDOFF.md` 文档提交；本地领先 `origin/main` 2 个提交，**待用户授权后推送**；`origin/main` 当前位于 `547d594`）
-- **最新已发布版本**：`v1.0.0-beta.4`（`versionCode = 4`，`versionName = "1.0.0-beta.4"`，GitHub Pre-release）
-  - Release 页：`https://github.com/mengkuikun/DreamLedger/releases/tag/v1.0.0-beta.4`
-  - 附件：`DreamLedger-v1.0.0-beta.4-release.apk`（`2.4M`，SHA-256 `545d7ca92091b41d066397836eda4fca5b1d3e53fd1a51a798f89c05fdc87cb4`）+ `SHA256SUMS.txt`
-  - 已通过 GitHub Actions 热缓存单机流水线：全量单测 + `lintDebug` + `REQUIRE_RELEASE_SIGNING=true` + `apksigner` 与永久签名证书 SHA-256 强比对全绿。
+- **分支与同步状态**：`main` 与 `origin/main` 完全同步（含 `v1.0.0-beta.5` 发版提交与 Tag）
+- **最新已发布版本**：`v1.0.0-beta.5`（`versionCode = 5`，`versionName = "1.0.0-beta.5"`，GitHub Pre-release）
+  - Release 页：`https://github.com/mengkuikun/DreamLedger/releases/tag/v1.0.0-beta.5`
+  - 附件：`DreamLedger-v1.0.0-beta.5-release.apk` + `SHA256SUMS.txt`（由 GitHub Actions 自动完成单测、`lintDebug`、`REQUIRE_RELEASE_SIGNING=true` 与 `apksigner` 永久证书指纹强比对后自动上传）
 - **自动化验证基线**：22 个测试套件 **85 / 85** JVM 单测与端到端回归通过；`lintDebug` **0 错误**；Debug & Release R8 **0 编译警告**。
 
 ---
@@ -74,7 +73,7 @@
 ### A. 近期遗留打磨与发版（优先备忘，勿忘）
 1. **`WalletCardDeck.kt` 翻卡高频重组隔离优化**：将 [`WalletCardDeck.kt`](app/src/main/java/com/dreamledger/app/ui/screens/assets/WalletCardDeck.kt)（当前 L251 附近直接读取 `pagerState.currentPageOffsetFraction`）中的卡片舞台抽离为独立 Composable，收窄状态读取范围并消除 Android Lint 的 `@FrequentlyChangingValue` 提示，同时评估极速连点「下一张」改用 `pagerState.targetPage + 1` 提升连击跟手度。
 2. **关于页品牌头卡（`AboutBrandHeroCard`）视觉背景二次打磨**：保留当前已对齐 Miuix `PressFeedbackType.Tilt` 的 3D 按压手感与点图标彩蛋，下版本重新设计卡片背景构图与材质（用户反馈当前磨砂银币背景仍较一般）。
-3. **切包发版（`v1.0.0-beta.5` 或直出 `v1.0.0` 正式版）**：当前 `main` 已积累「更新体验 3 档优化 + 双模式 3D 堆叠卡包 + 冷启动引导修复 + 设置页多项修补 + 关于页头卡升级」，待真机确认无误后统一递增版本号并三同步日志发版。
+3. **真机覆盖验证后切 `v1.0.0` 正式版（`versionCode = 6`）**：用 `beta.4` 通过 App 内更新直接升级到 `beta.5`，确认三档更新提醒、双模式 3D 卡包、冷启动引导与设置页修复均无异常后，按规范归并更新日志并发布首个正式版 `v1.0.0`。
 
 ### B. 记账效率与财务能力
 4. **删除撤销条（Miuix `SnackbarHost`）**：删除账单后底部浮现 3 秒「已删除 · 撤销」轻提示条，防误删更顺手。

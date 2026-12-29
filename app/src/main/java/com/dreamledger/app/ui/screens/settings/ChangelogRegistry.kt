@@ -36,9 +36,37 @@ object ChangelogRegistry {
 
     val releases: List<ChangelogRelease> = listOf(
         ChangelogRelease(
+            version = "v1.0.0-beta.5",
+            date = "2026-12-29",
+            badge = "当前版本",
+            summary = "资产卡包双模式 3D 高弧循环堆叠翻卡、应用内更新三档提醒与缓存清理、关于页品牌头卡升级，以及冷启动引导闪现与设置页多项遗留修复。",
+            items = listOf(
+                ChangelogItem(
+                    ChangelogChangeType.ADDED,
+                    "资产卡包支持「上下 / 左右」一键切换双模式 3D 高弧循环堆叠翻卡，保留最多 3 层卡背与限速阻尼防快滑丢动画，并修复切分类回弹与闪穿。"
+                ),
+                ChangelogItem(
+                    ChangelogChangeType.IMPROVED,
+                    "应用内自动检查更新升级为「关闭（默认）/ 仅红点横幅 / 启动弹窗」三档模式；更新弹窗直显结构化人话更新日志、固定权限引导并自动清理残留 APK 缓存。"
+                ),
+                ChangelogItem(
+                    ChangelogChangeType.IMPROVED,
+                    "升级「关于夢账」品牌头卡：真实矢量图标、极光银币背景、Miuix 对角 3D 按压反馈、点图标果冻彩蛋与一键复制版本诊断信息。"
+                ),
+                ChangelogItem(
+                    ChangelogChangeType.FIXED,
+                    "修复冷启动首帧因偏好未加载完成导致「使用引导」一闪而过的问题。"
+                ),
+                ChangelogItem(
+                    ChangelogChangeType.FIXED,
+                    "修复运行一次使用引导后每次进入设置页自动滑到数据备份区的问题，并补齐动态滚屏索引、重播锚点清理与日志/账单 SAF 读写容错。"
+                )
+            )
+        ),
+        ChangelogRelease(
             version = "v1.0.0-beta.4",
             date = "2026-12-28",
-            badge = "当前版本",
+            badge = "预发行版",
             summary = "口语整单实付与省月日期修复、备份重复 ID/异常转账拦截、导入历史隐私遮罩、应用内更新 SHA-256 强校验闭环与开源文档完善。",
             items = listOf(
                 ChangelogItem(
