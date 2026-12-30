@@ -61,6 +61,7 @@
 - **Vico 3 图表防闪退**：同一位置切换不同 `CartesianLayer`（如月度折线 ↔ 年度柱状）必须用 `key(period)` 隔离 `CartesianChartHost`，且 `ViewModel` 须在单个 `flatMapLatest` 内原子发射周期与快照。
 - **Android 16 WebDAV 网络栈坑**：必须用 **OkHttp** 发送 RFC 4918 方法（`PROPFIND`/`MKCOL`/`PUT`/`GET`）；严禁反射修改 `HttpURLConnection.method`（`HttpsURLConnectionImpl` 内部 `delegate` 不会生效导致 404）。
 - **JVM 单测 XML 解析坑**：Android `XmlPullParserFactory.newInstance()` 在纯 JVM 单测未 Mock，解析 XLSX/WebDAV XML 统一使用标准 `javax.xml.parsers.SAXParserFactory`（并关闭 XXE）。
+- **国产安卓跳广告无障碍工具误杀「跳过」按钮**：开启 GKD / 李跳跳 / 轻启动等全局跳开屏广告服务的手机，会在 App 冷启动或窗口切换后 ~500ms 内自动点击节点文本为「跳过」的可点击控件（已实测导致新装首次进入 [`SpotlightOnboardingOverlay`](app/src/main/java/com/dreamledger/app/ui/components/onboarding/SpotlightOnboardingOverlay.kt) 时右上角「跳过」被自动触发）。后续设计启动期弹窗/引导按钮时优先避免使用「跳过 / Skip」文案（如改用「退出引导 / 暂不查看」）。
 
 ---
 

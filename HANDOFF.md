@@ -73,19 +73,20 @@
 ### A. 近期遗留打磨与发版（优先备忘，勿忘）
 1. **`WalletCardDeck.kt` 翻卡高频重组隔离优化**：将 [`WalletCardDeck.kt`](app/src/main/java/com/dreamledger/app/ui/screens/assets/WalletCardDeck.kt)（当前 L251 附近直接读取 `pagerState.currentPageOffsetFraction`）中的卡片舞台抽离为独立 Composable，收窄状态读取范围并消除 Android Lint 的 `@FrequentlyChangingValue` 提示，同时评估极速连点「下一张」改用 `pagerState.targetPage + 1` 提升连击跟手度。
 2. **关于页品牌头卡（`AboutBrandHeroCard`）视觉背景二次打磨**：保留当前已对齐 Miuix `PressFeedbackType.Tilt` 的 3D 按压手感与点图标彩蛋，下版本重新设计卡片背景构图与材质（用户反馈当前磨砂银币背景仍较一般）。
-3. **真机覆盖验证后切 `v1.0.0` 正式版（`versionCode = 6`）**：用 `beta.4` 通过 App 内更新直接升级到 `beta.5`，确认三档更新提醒、双模式 3D 卡包、冷启动引导与设置页修复均无异常后，按规范归并更新日志并发布首个正式版 `v1.0.0`。
+3. **可选微调 · 引导弹窗防跳广告工具误杀**：真机日志实锤，手机开启 GKD / 李跳跳等全局跳开屏广告无障碍服务时，会在首次启动约 570ms 后自动点击 [`SpotlightOnboardingOverlay.kt`](app/src/main/java/com/dreamledger/app/ui/components/onboarding/SpotlightOnboardingOverlay.kt) 右上角「跳过」按钮导致引导被关闭（非 App 本身 Bug，当前按用户意见暂不动，后续若想兼顾跳广告用户可将文案改为「退出引导」或「暂不查看」）。
+4. **真机覆盖验证后切 `v1.0.0` 正式版（`versionCode = 6`）**：用 `beta.4` 通过 App 内更新直接升级到 `beta.5`，确认三档更新提醒、双模式 3D 卡包、冷启动引导与设置页修复均无异常后，按规范归并更新日志并发布首个正式版 `v1.0.0`。
 
 ### B. 记账效率与财务能力
-4. **删除撤销条（Miuix `SnackbarHost`）**：删除账单后底部浮现 3 秒「已删除 · 撤销」轻提示条，防误删更顺手。
-5. **周期记账 / 固定收支模板**：房租、会员订阅、月薪等支持定期模板一键记账或提醒。
-6. **分分类预算与多维筛选导出**：在月度总预算基础上扩展单分类预算；账单页支持按账户/分类/金额/日期区间组合筛选与导出标准 CSV。
-7. **多账本（长期 v1.2+）**：日常、旅行、装修等独立账本隔离统计。
+5. **删除撤销条（Miuix `SnackbarHost`）**：删除账单后底部浮现 3 秒「已删除 · 撤销」轻提示条，防误删更顺手。
+6. **周期记账 / 固定收支模板**：房租、会员订阅、月薪等支持定期模板一键记账或提醒。
+7. **分分类预算与多维筛选导出**：在月度总预算基础上扩展单分类预算；账单页支持按账户/分类/金额/日期区间组合筛选与导出标准 CSV。
+8. **多账本（长期 v1.2+）**：日常、旅行、装修等独立账本隔离统计。
 
 ### C. 系统融合与视觉质感
-8. **桌面快捷方式 & 小组件（App Shortcuts / Glance Widget）**：长按图标直达精记/口语记账/转账；桌面卡片直显本月支出与预算进度。
-9. **生物识别应用锁（BiometricPrompt）**：指纹/面容解锁进入账本，配合全局隐私遮罩完善安全闭环。
-10. **HyperOS 折叠大标题 & 微缩趋势线**：启用 Miuix 原生 `TopAppBar` + `MiuixScrollBehavior` 滚动折叠大标题；可选在首页主卡内嵌 Vico 3 无轴微缩消费曲线（Sparkline）。
-11. **品牌桌面图标升级 / 多图标切换（`<activity-alias>`）**：目前彩色图标按要求保持原样，后续有需要再排期。
+9. **桌面快捷方式 & 小组件（App Shortcuts / Glance Widget）**：长按图标直达精记/口语记账/转账；桌面卡片直显本月支出与预算进度。
+10. **生物识别应用锁（BiometricPrompt）**：指纹/面容解锁进入账本，配合全局隐私遮罩完善安全闭环。
+11. **HyperOS 折叠大标题 & 微缩趋势线**：启用 Miuix 原生 `TopAppBar` + `MiuixScrollBehavior` 滚动折叠大标题；可选在首页主卡内嵌 Vico 3 无轴微缩消费曲线（Sparkline）。
+12. **品牌桌面图标升级 / 多图标切换（`<activity-alias>`）**：目前彩色图标按要求保持原样，后续有需要再排期。
 
 ---
 
