@@ -171,7 +171,8 @@ data class MonthlyBudgetProgress(
     val dailyAllowanceCents: Long,
     val progressRatio: Float,
     val percentageInt: Int,
-    val alertLevel: BudgetAlertLevel
+    val alertLevel: BudgetAlertLevel,
+    val isPastMonth: Boolean = false
 )
 
 enum class AutoUpdateCheckMode(val title: String, val summary: String) {

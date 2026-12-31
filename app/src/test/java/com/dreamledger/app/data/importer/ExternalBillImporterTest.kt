@@ -209,19 +209,21 @@ class ExternalBillImporterTest {
     }
 
     @Test
-    fun learnedMerchantRuleOverridesKeywordAndOfficialCategoryOnNextImport() {
+    fun learnedMerchantRuleOverridesCategoryWhileRespectingExplicitPayMethod() {
         val csv = """
             微信支付账单明细
             交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
-            2026-12-23 09:00:00,商户消费,公司楼下神秘便利店,早餐,支出,¥12.00,零钱,支付成功,42000088801,m88,
+            2026-12-23 09:00:00,商户消费,公司楼下神秘便利店,早餐,支出,¥12.00,招商银行储蓄卡(8888),支付成功,42000088801,m88,
+            2026-12-23 10:00:00,商户消费,公司楼下神秘便利店,午餐,支出,¥18.00,/,支付成功,42000088802,m89,
         """.trimIndent()
 
         val merchantKey = ExternalBillImporter.buildMerchantKey("公司楼下神秘便利店", "早餐", TransactionType.EXPENSE)
-        val learnedRule = MerchantCategoryRule(
+        // Simulate legacy rule that still carries an old accountId (微信钱包 = 1L)
+        val legacyRule = MerchantCategoryRule(
             merchantKey = merchantKey,
             type = TransactionType.EXPENSE,
-            categoryId = 6L, // User explicitly remapped this merchant to "医疗" & "招商储蓄卡"
-            accountId = 3L
+            categoryId = 6L, // User explicitly remapped this merchant to "医疗"
+            accountId = 1L
         )
 
         val preview = ExternalBillImporter.parseBytes(
@@ -229,15 +231,21 @@ class ExternalBillImporterTest {
             fileName = "wechat_rule_test.csv",
             accounts = accounts,
             categories = categories,
-            merchantRules = listOf(learnedRule),
+            merchantRules = listOf(legacyRule),
             zoneId = zone
         )
 
-        assertEquals(1, preview.importableItems.size)
-        val item = preview.importableItems[0]
-        assertEquals("医疗", item.categoryName)
-        assertEquals("招商储蓄卡", item.accountName)
-        assertFalse(item.needsCategoryReview)
+        assertEquals(2, preview.importableItems.size)
+        // Row 1 has explicit bank card -> category uses learned rule, account MUST respect explicit 招商储蓄卡
+        val explicitPayItem = preview.importableItems[0]
+        assertEquals("医疗", explicitPayItem.categoryName)
+        assertEquals("招商储蓄卡", explicitPayItem.accountName)
+        assertFalse(explicitPayItem.needsCategoryReview)
+
+        // Row 2 has missing payMethod ("/") -> category uses learned rule, falls back to legacy rule account
+        val missingPayItem = preview.importableItems[1]
+        assertEquals("医疗", missingPayItem.categoryName)
+        assertEquals("微信钱包", missingPayItem.accountName)
     }
 
     @Test
@@ -276,6 +284,122 @@ class ExternalBillImporterTest {
             "信用账户",
             ExternalBillImporter.resolvePaymentAccount("花呗", ExternalBillPlatform.ALIPAY, accounts, alipay).name
         )
+    }
+
+    @Test
+    fun weakRefundMatchingEnforces30DayWindowAndIsOrderIndependentOnAmbiguousCandidates() {
+        // F4: Weak match 31 days prior -> must NOT auto-deduct, refund stays skipped (never leaked as income)
+        val over30DaysCsv = """
+            支付宝交易记录明细查询
+            交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注
+            2026-11-01 10:00:00,服饰装扮,优衣库官方旗舰店,u@ali,冬季羽绒服,支出,399.00,支付宝,交易成功,ORD_OLD_01,M_OLD,
+            2026-12-02 10:00:00,退款,优衣库官方旗舰店,u@ali,退款-冬季羽绒服,收入,100.00,支付宝,交易成功,ORD_REF_01,M_REF,
+        """.trimIndent()
+        val over30Preview = ExternalBillImporter.parseBytes(
+            bytes = over30DaysCsv.toByteArray(Charsets.UTF_8),
+            fileName = "f4.csv",
+            accounts = accounts,
+            categories = categories,
+            zoneId = zone
+        )
+        assertEquals(1, over30Preview.importableItems.size)
+        assertEquals(39900L, over30Preview.importableItems.single().amountCents)
+        assertEquals(0L, over30Preview.totalIncomeCents)
+        assertEquals(1, over30Preview.closedOrFullRefundCount)
+
+        // F5 & F6: Two ambiguous same-merchant expenses (300 & 310), weak refund 100 -> neither auto-deducted regardless of row order
+        val csvOrderAB = """
+            支付宝交易记录明细查询
+            交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注
+            2026-12-01 10:00:00,服饰装扮,优衣库官方旗舰店,u@ali,冬季外套,支出,300.00,支付宝,交易成功,ORD_A_001,MA,
+            2026-12-02 10:00:00,服饰装扮,优衣库官方旗舰店,u@ali,冬季外套,支出,310.00,支付宝,交易成功,ORD_B_002,MB,
+            2026-12-05 10:00:00,退款,优衣库官方旗舰店,u@ali,退款-冬季外套,收入,100.00,支付宝,退款成功,ORD_R_003,MR,
+        """.trimIndent()
+        val csvOrderBA = """
+            支付宝交易记录明细查询
+            交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注
+            2026-12-02 10:00:00,服饰装扮,优衣库官方旗舰店,u@ali,冬季外套,支出,310.00,支付宝,交易成功,ORD_B_002,MB,
+            2026-12-01 10:00:00,服饰装扮,优衣库官方旗舰店,u@ali,冬季外套,支出,300.00,支付宝,交易成功,ORD_A_001,MA,
+            2026-12-05 10:00:00,退款,优衣库官方旗舰店,u@ali,退款-冬季外套,收入,100.00,支付宝,退款成功,ORD_R_003,MR,
+        """.trimIndent()
+
+        val previewAB = ExternalBillImporter.parseBytes(
+            bytes = csvOrderAB.toByteArray(Charsets.UTF_8),
+            fileName = "f5.csv",
+            accounts = accounts,
+            categories = categories,
+            zoneId = zone
+        )
+        val previewBA = ExternalBillImporter.parseBytes(
+            bytes = csvOrderBA.toByteArray(Charsets.UTF_8),
+            fileName = "f6.csv",
+            accounts = accounts,
+            categories = categories,
+            zoneId = zone
+        )
+        assertEquals(2, previewAB.importableItems.size)
+        assertEquals(2, previewBA.importableItems.size)
+        assertEquals(61000L, previewAB.totalExpenseCents)
+        assertEquals(61000L, previewBA.totalExpenseCents)
+        assertEquals(0L, previewAB.totalIncomeCents)
+        assertEquals(0L, previewBA.totalIncomeCents)
+        assertEquals(0, previewAB.refundAdjustedCount)
+        assertEquals(0, previewBA.refundAdjustedCount)
+
+        // Inline partial refund + separate refund row for the same order must NOT double-deduct
+        val inlinePlusSeparateCsv = """
+            微信支付账单明细
+            交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
+            2026-12-20 12:30:05,商户消费,瑞幸咖啡,生椰拿铁,支出,¥18.50,零钱,已退款(￥5.50),4200002100001,M_COFFEE_1,/
+            2026-12-20 13:00:00,商户消费退款,瑞幸咖啡,退款-生椰拿铁,收入,¥5.50,零钱,退款成功,4200002100001_REF,M_COFFEE_1,/
+        """.trimIndent()
+        val inlinePreview = ExternalBillImporter.parseBytes(
+            bytes = inlinePlusSeparateCsv.toByteArray(Charsets.UTF_8),
+            fileName = "wechat_inline_dup.csv",
+            accounts = accounts,
+            categories = categories,
+            zoneId = zone
+        )
+        assertEquals(1, inlinePreview.importableItems.size)
+        assertEquals(1300L, inlinePreview.importableItems.single().amountCents)
+        assertEquals(550L, inlinePreview.importableItems.single().refundedCents)
+        assertEquals(0L, inlinePreview.totalIncomeCents)
+    }
+
+    @Test
+    fun flagsKeyedImportMatchingManualBillAsSuspectedDuplicateWhileKeepingDistinctKeyedImports() {
+        val manualTime = LocalDateTime.of(2026, 12, 20, 12, 0, 0).atZone(zone).toInstant().toEpochMilli()
+        val wechatCsv = """
+            微信支付账单明细
+            交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
+            2026-12-20 12:01:00,商户消费,瑞幸咖啡,拿铁,支出,¥28.00,零钱,支付成功,420000777001,m701,/
+            2026-12-20 14:00:00,商户消费,便利蜂,矿泉水,支出,¥5.00,零钱,支付成功,420000777002,m702,/
+            2026-12-20 14:00:25,商户消费,便利蜂,矿泉水,支出,¥5.00,零钱,支付成功,420000777003,m703,/
+        """.trimIndent()
+
+        // Existing manual bill (externalTxKey = null) at 12:00 for ¥28.00
+        val preview = ExternalBillImporter.parseBytes(
+            bytes = wechatCsv.toByteArray(Charsets.UTF_8),
+            fileName = "manual_conflict.csv",
+            accounts = accounts,
+            categories = categories,
+            existingSignatures = listOf(
+                ExistingBillSignature(
+                    type = TransactionType.EXPENSE,
+                    amountCents = 2800L,
+                    occurredAt = manualTime,
+                    externalTxKey = null
+                )
+            ),
+            zoneId = zone
+        )
+
+        // ¥28.00 at 12:01 is flagged SUSPECTED_DUPLICATE (not auto-imported); both ¥5.00 keyed bills at 14:00 import cleanly
+        assertEquals(1, preview.suspectedDuplicateCount)
+        assertEquals(2, preview.importableItems.size)
+        assertEquals(1000L, preview.totalExpenseCents)
+        val suspected = preview.items.first { it.status == ExternalBillRowStatus.SUSPECTED_DUPLICATE }
+        assertEquals("WECHAT:420000777001", suspected.externalTxKey)
     }
 
     private fun buildMinimalXlsx(rows: List<List<String>>): ByteArray {

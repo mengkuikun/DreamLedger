@@ -150,7 +150,7 @@ class LedgerViewModel @Inject constructor(
     fun setMonthlyBudgetCents(cents: Long) {
         viewModelScope.launch {
             preferencesRepository.setMonthlyBudgetCents(cents.coerceAtLeast(0L))
-            feedbackMessage.value = if (cents > 0L) "已更新本月预算" else "已关闭月度预算提醒"
+            feedbackMessage.value = if (cents > 0L) "已更新每月默认预算" else "已关闭月度预算提醒"
             DreamLogger.i("Budget", "Updated monthly budget -> $cents cents")
         }
     }

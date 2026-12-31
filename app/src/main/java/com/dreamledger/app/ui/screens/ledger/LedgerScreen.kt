@@ -525,8 +525,8 @@ private fun MonthlyBudgetDialog(
 
     OverlayDialog(
         show = show,
-        title = "设置月度支出预算",
-        summary = "设置后将在账单页顶部卡片展示预算进度与剩余日均可用；留空或填 0 可关闭。",
+        title = "设置每月默认预算",
+        summary = "全局默认预算将应用于各月份展示进度与剩余日均可用；留空或填 0 可关闭。",
         onDismissRequest = onDismiss
     ) {
         Column(

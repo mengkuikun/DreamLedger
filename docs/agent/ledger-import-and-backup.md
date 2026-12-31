@@ -8,14 +8,15 @@
   - 支持微信支付 `.xlsx`（2025 年 7 月起官方格式，纯 Kotlin `ZipInputStream` + `SAXParserFactory`）及旧版 `.csv`，以及支付宝新旧两版 `.csv`（UTF-8 BOM / UTF-8 / GB18030 自动探测 + RFC 4180 解析，禁止 `split(",")` 和 Apache POI）。
   - 采用语义表头扫描（禁止写死跳过行数），兼容 Excel 序列号日期，交易单号按文本规范化防科学计数法。
 - **去重与收支口径**：
-  - 精确去重：以 `source:orderId` 写入 `transactions.externalTxKey` 唯一索引（`insertIgnore` 防止并发/重复入库）；无单号时按分钟哈希兜底并在预览标「疑似重复」供用户手动切换。
-  - 中性流转与退款：剔除「不计收支」及余额宝/零钱通/提现/充值/花呗信用卡还款等内部流转；跳过交易关闭与全额退款；对微信内联 `已退款(￥XX)` 与支付宝独立退款行自动冲减原支出净额。
-  - 分类优先级：**用户学习商户规则（`merchant_rules`）> 支付宝官方 `交易分类` 映射 > 关键词/自定义分类 > 兜底「其他」（标 `needsCategoryReview`）**。
+  - 精确去重：以 `source:orderId` 写入 `transactions.externalTxKey` 唯一索引（`insertIgnore` 防止并发/重复入库）；对有单号但未命中同单号的记录，也会对照库中无单号的普通手记（排除转账与演示批次）按 ±1 分钟+同金额+同方向标为 `SUSPECTED_DUPLICATE` 供用户核对放行；导入预览支持对任意单笔切换「不导入」。
+  - 中性流转与退款：剔除「不计收支」及余额宝/零钱通/提现/充值/花呗信用卡还款等内部流转；跳过交易关闭与全额退款；对微信内联 `已退款(￥XX)` 与支付宝独立退款行自动冲减原支出净额（弱匹配严格限制 0–30 自然日且多候选不按行序猜测，已含内联退款的原单不再二次冲减，未匹配退款绝不泄漏为普通收入）。
+  - 分类优先级：**用户学习商户规则（`merchant_rules`，仅保存分类 `accountId = null`，不覆盖账单明确支付方式）> 支付宝官方 `交易分类` 映射 > 关键词/自定义分类 > 兜底「其他」（标 `needsCategoryReview`）**。
 - **平台语境账户映射（防错配）**：
-  - 使用 `ExternalBillImporter.resolvePaymentAccount`，微信语境下 `零钱` / `零钱通` / `亲属卡` 必须映射至**微信钱包**（绝不可落入 `NaturalLanguageBillParser` 的「现金」别名组）；支付宝语境下 `账户余额` / `余额宝` 映射至**支付宝**；银行卡按银行品牌精确匹配，避免无关银行卡错扣其他银行账户。
+  - 使用 `ExternalBillImporter.resolvePaymentAccount`，微信语境下 `零钱` / `零钱通` / `亲属卡` 必须映射至**微信钱包**（绝不可落入 `NaturalLanguageBillParser` 的「现金」别名组）；支付宝语境下 `账户余额` / `余额宝` 映射至**支付宝**；银行卡按银行品牌精确匹配，避免无关银行卡错扣其他银行账户；历史旧规则残留的 `accountId` 仅在账单未注明支付方式时作兜底。
 - **资产余额同步开关与批次撤销（Room v3）**：
   - 导入预览页提供 **「同步更新账户余额」开关（默认关闭）**：导入历史账单默认仅入账统计、不改动当前真实资产余额；开启时才执行 `applyBalanceImpact`。
   - `ImportBatchEntity.affectsBalance`（`MIGRATION_2_3` 新增，旧 v2 批次默认 `1`）记录该批次是否改动过余额；`LedgerTransactionCoordinator.shouldAffectBalance(importBatchId)` 为单笔编辑、换账户、改金额、单笔删除与整批撤销的唯一真相源——仅导入流水在任何单笔/整批操作下均绝不改动真实余额，普通记账、转账与演示数据（`dream_demo_seed_v1`）均正常同步余额。
+  - 清空账本预检（`LedgerSummarySnapshot.hasDataToClear`）覆盖流水笔数、任一非零账户余额（含负债与不计净资产账户）及残留导入批次；真全空时跳过清空以保护已有安全快照，非空时强制先原子落盘快照（失败中止）。
 
 ## 2. 外部协议（DeepLink）与权限边界
 

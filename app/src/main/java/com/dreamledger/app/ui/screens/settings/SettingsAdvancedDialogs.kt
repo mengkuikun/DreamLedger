@@ -686,7 +686,7 @@ internal fun ExternalBillImportDialog(
 
                     if (filterTab == 0 && filteredItems.isNotEmpty()) {
                         Text(
-                            text = "点击单行分类或账户可直接微调，确认后自动学习为该商户规则",
+                            text = "点击分类可微调并记住该商户分类规则；点击账户仅调整本笔入账账户",
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                             fontSize = 11.sp
                         )
@@ -1057,6 +1057,22 @@ private fun PreviewBillItemCard(
                         Text(
                             text = item.statusReason,
                             color = dreamColors.income,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+                item {
+                    Box(
+                        modifier = Modifier
+                            .clip(Capsule())
+                            .background(MiuixTheme.colorScheme.surfaceContainer)
+                            .clickable(onClick = onToggleSuspected)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "不导入",
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium
                         )

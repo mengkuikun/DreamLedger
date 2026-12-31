@@ -248,9 +248,13 @@ fun MonthlyBudgetHeroFooter(
     val statusText = if (privacyMaskEnabled) {
         "预算已用 ${budget.percentageInt}% · 隐私隐藏中"
     } else if (budget.remainingCents >= 0L) {
-        "剩余 ${MoneyFormatter.formatCompactCents(budget.remainingCents, currencySymbol)} · 日均可用 ${
-            MoneyFormatter.formatCompactCents(budget.dailyAllowanceCents, currencySymbol)
-        }"
+        if (budget.isPastMonth) {
+            "当月预算结余 ${MoneyFormatter.formatCompactCents(budget.remainingCents, currencySymbol)}"
+        } else {
+            "剩余 ${MoneyFormatter.formatCompactCents(budget.remainingCents, currencySymbol)} · 日均可用 ${
+                MoneyFormatter.formatCompactCents(budget.dailyAllowanceCents, currencySymbol)
+            }"
+        }
     } else {
         "已超支 ${MoneyFormatter.formatCompactCents(-budget.remainingCents, currencySymbol)}"
     }

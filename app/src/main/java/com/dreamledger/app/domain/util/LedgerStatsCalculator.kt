@@ -1,5 +1,6 @@
 package com.dreamledger.app.domain.util
 
+import com.dreamledger.app.domain.model.CategoryModel
 import com.dreamledger.app.domain.model.CategoryStat
 import com.dreamledger.app.domain.model.DailyTransactionGroup
 import com.dreamledger.app.domain.model.MonthlySummary
@@ -9,12 +10,15 @@ import com.dreamledger.app.domain.model.TransactionRecord
 import com.dreamledger.app.domain.model.TransactionType
 import com.dreamledger.app.domain.model.TrendPoint
 import java.time.Instant
+import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 object LedgerStatsCalculator {
+
+    const val UNCATEGORIZED_CATEGORY_ID: Long = -1L
 
     private val dayKeyFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.US)
     private val displayDateFormatter = DateTimeFormatter.ofPattern("M月d日", Locale.CHINA)
@@ -85,7 +89,7 @@ object LedgerStatsCalculator {
         )
 
         val buckets = LinkedHashMap<String, MutableList<TransactionRecord>>()
-        val datesByKey = HashMap<String, java.time.LocalDate>()
+        val datesByKey = HashMap<String, LocalDate>()
 
         for (record in sorted) {
             val date = Instant.ofEpochMilli(record.occurredAt).atZone(zoneId).toLocalDate()
@@ -122,7 +126,8 @@ object LedgerStatsCalculator {
         month: Int,
         type: TransactionType,
         records: List<TransactionRecord>,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        today: LocalDate = LocalDate.now(zoneId)
     ): StatsSnapshot {
         val filtered = records.filter { it.type == type }
         val totalCents = filtered.sumOf { it.amountCents }
@@ -156,17 +161,40 @@ object LedgerStatsCalculator {
         }
 
         val averageDivisor = when (period) {
-            StatsPeriod.MONTH -> YearMonth.of(year, month).lengthOfMonth().coerceAtLeast(1)
-            StatsPeriod.YEAR -> 12
+            StatsPeriod.MONTH -> {
+                val selectedYm = YearMonth.of(year, month)
+                val currentYm = YearMonth.from(today)
+                if (selectedYm == currentYm) {
+                    today.dayOfMonth.coerceAtLeast(1)
+                } else {
+                    selectedYm.lengthOfMonth().coerceAtLeast(1)
+                }
+            }
+            StatsPeriod.YEAR -> {
+                if (year == today.year) {
+                    today.monthValue.coerceAtLeast(1)
+                } else {
+                    12
+                }
+            }
         }
         val averageCents = if (totalCents > 0L) totalCents / averageDivisor else 0L
 
+        val uncategorizedFallback = CategoryModel(
+            id = UNCATEGORIZED_CATEGORY_ID,
+            name = "未分类",
+            type = type,
+            iconKey = "ellipsis",
+            colorArgb = 0xFF94A3B8L,
+            sortOrder = Int.MAX_VALUE,
+            isSystem = true
+        )
+
         val byCategory = filtered
-            .filter { it.category != null }
-            .groupBy { it.category!!.id }
+            .groupBy { it.category?.id ?: UNCATEGORIZED_CATEGORY_ID }
             .values
             .map { list ->
-                val cat = list.first().category!!
+                val cat = list.first().category ?: uncategorizedFallback
                 val sum = list.sumOf { it.amountCents }
                 val pct = if (totalCents > 0L) sum.toFloat() / totalCents.toFloat() else 0f
                 CategoryStat(

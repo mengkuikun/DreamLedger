@@ -17,10 +17,12 @@ import java.math.RoundingMode
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.SAXParserFactory
 import kotlin.math.roundToLong
@@ -76,7 +78,7 @@ data class ExternalBillPreviewItem(
     val accountId: Long,
     val accountName: String,
     val needsCategoryReview: Boolean = false,
-    val userEditedRule: Boolean = false
+    val userEditedCategory: Boolean = false
 ) {
     fun toParsedBill(): ParsedNaturalBill = ParsedNaturalBill(
         id = id,
@@ -201,6 +203,7 @@ object ExternalBillImporter {
         val originalCents: Long,
         var netCents: Long,
         var refundedCents: Long = 0L,
+        var hasInlineRefund: Boolean = false,
         val occurredAt: Long,
         val counterparty: String,
         val goods: String,
@@ -213,6 +216,13 @@ object ExternalBillImporter {
         var forcedStatus: ExternalBillRowStatus? = null,
         var forcedReason: String = ""
     )
+
+    private sealed interface RefundMatchResult {
+        data class Matched(val target: IntermediateRow) : RefundMatchResult
+        data object Ambiguous : RefundMatchResult
+        data object AlreadyInlineRefunded : RefundMatchResult
+        data object NotFound : RefundMatchResult
+    }
 
     fun buildMerchantKey(counterparty: String, goods: String, type: TransactionType): String {
         val primary = counterparty.trim().takeIf { it.isNotEmpty() && it != "/" }
@@ -336,6 +346,7 @@ object ExternalBillImporter {
             if (inlineRefundMatch != null && entry.txType == TransactionType.EXPENSE) {
                 val refundCents = parseAmountCents(inlineRefundMatch.groupValues[1]) ?: 0L
                 if (refundCents > 0L) {
+                    entry.hasInlineRefund = true
                     val remaining = entry.netCents - refundCents
                     if (remaining <= 0L) {
                         entry.netCents = 0L
@@ -370,33 +381,59 @@ object ExternalBillImporter {
         // Pass 2b: Net separate refund rows (Alipay / WeChat split refund entries) against original expenses
         for (refundRow in rawEntries) {
             if (!isSeparateRefundRow(refundRow)) continue
-            val targetExpense = findOriginalExpenseForRefund(refundRow, rawEntries)
-            if (targetExpense != null) {
-                val deduct = refundRow.originalCents.coerceAtMost(targetExpense.netCents)
-                targetExpense.netCents -= deduct
-                targetExpense.refundedCents += deduct
-                if (targetExpense.netCents <= 0L) {
-                    targetExpense.forcedStatus = ExternalBillRowStatus.SKIPPED_CLOSED_OR_REFUNDED
-                    targetExpense.forcedReason = "已由退款全额冲销"
-                } else {
-                    targetExpense.forcedReason = "部分退款已冲减 ¥${MoneyFormatter.formatPlainCents(targetExpense.refundedCents)}"
+            when (val match = findOriginalExpenseForRefund(refundRow, rawEntries, zoneId)) {
+                is RefundMatchResult.Matched -> {
+                    val targetExpense = match.target
+                    if (refundRow.originalCents > targetExpense.netCents) {
+                        refundRow.forcedStatus = ExternalBillRowStatus.SKIPPED_CLOSED_OR_REFUNDED
+                        refundRow.forcedReason = "退款金额超出原支出净额，已跳过请核对"
+                    } else {
+                        val deduct = refundRow.originalCents
+                        targetExpense.netCents -= deduct
+                        targetExpense.refundedCents += deduct
+                        if (targetExpense.netCents <= 0L) {
+                            targetExpense.forcedStatus = ExternalBillRowStatus.SKIPPED_CLOSED_OR_REFUNDED
+                            targetExpense.forcedReason = "已由退款全额冲销"
+                        } else {
+                            targetExpense.forcedReason = "部分退款已冲减 ¥${MoneyFormatter.formatPlainCents(targetExpense.refundedCents)}"
+                        }
+                        refundRow.forcedStatus = ExternalBillRowStatus.SKIPPED_CLOSED_OR_REFUNDED
+                        refundRow.forcedReason = "退款行已冲减原支出"
+                    }
                 }
-                refundRow.forcedStatus = ExternalBillRowStatus.SKIPPED_CLOSED_OR_REFUNDED
-                refundRow.forcedReason = "退款行已冲减原支出"
-            } else if (refundRow.forcedStatus == null && refundRow.status.contains("退款")) {
-                refundRow.forcedStatus = ExternalBillRowStatus.SKIPPED_CLOSED_OR_REFUNDED
-                refundRow.forcedReason = "退款记录（未在本期找到原支出）"
+                RefundMatchResult.AlreadyInlineRefunded -> {
+                    refundRow.forcedStatus = ExternalBillRowStatus.SKIPPED_CLOSED_OR_REFUNDED
+                    refundRow.forcedReason = "原支出已含内联退款，跳过防重复冲减"
+                }
+                RefundMatchResult.Ambiguous -> {
+                    refundRow.forcedStatus = ExternalBillRowStatus.SKIPPED_CLOSED_OR_REFUNDED
+                    refundRow.forcedReason = "退款记录（同商户存在多笔候选支出，已跳过防误冲减）"
+                }
+                RefundMatchResult.NotFound -> {
+                    if (refundRow.forcedStatus == null) {
+                        refundRow.forcedStatus = ExternalBillRowStatus.SKIPPED_CLOSED_OR_REFUNDED
+                        refundRow.forcedReason = "退款记录（未在本期找到原支出）"
+                    }
+                }
             }
         }
 
         // Pass 3: Deduplication, Account & Category inference (with MerchantRule > Alipay Official > Keyword)
         val existingExternalKeys = HashSet<String>(existingSignatures.size)
         val existingFallbackBuckets = HashSet<String>(existingSignatures.size * 3)
+        val existingManualFallbackBuckets = HashSet<String>(existingSignatures.size * 3)
         for (sig in existingSignatures) {
-            sig.externalTxKey?.takeIf { it.isNotBlank() }?.let { existingExternalKeys.add(it) }
+            val extKey = sig.externalTxKey?.takeIf { it.isNotBlank() }
+            if (extKey != null) {
+                existingExternalKeys.add(extKey)
+            }
             val minBucket = sig.occurredAt / 60_000L
             for (delta in -1L..1L) {
-                existingFallbackBuckets.add("${sig.type.name}|${sig.amountCents}|${minBucket + delta}")
+                val bucketKey = "${sig.type.name}|${sig.amountCents}|${minBucket + delta}"
+                existingFallbackBuckets.add(bucketKey)
+                if (extKey == null) {
+                    existingManualFallbackBuckets.add(bucketKey)
+                }
             }
         }
 
@@ -426,13 +463,17 @@ object ExternalBillImporter {
                 matchedRule = matchedRule
             )
 
-            val matchedAccount = matchedRule?.accountId?.let { accountById[it] }
-                ?: resolvePaymentAccount(
+            val hasExplicitPayMethod = entry.payMethod.trim().let { it.isNotEmpty() && it != "/" }
+            val matchedAccount = if (hasExplicitPayMethod) {
+                resolvePaymentAccount(
                     payMethod = entry.payMethod,
                     platform = platform,
                     accounts = accounts,
                     defaultPlatformAccount = defaultPlatformAccount
                 )
+            } else {
+                matchedRule?.accountId?.let { accountById[it] } ?: defaultPlatformAccount
+            }
 
             val noteText = buildCleanNote(entry.counterparty, entry.goods, entry.extraNote, matchedCategory?.name)
             val fallbackBucketKey = "${resolvedType.name}|${entry.netCents}|${entry.occurredAt / 60_000L}"
@@ -441,6 +482,8 @@ object ExternalBillImporter {
                 entry.forcedStatus != null -> entry.forcedStatus!! to entry.forcedReason
                 externalKey != null && externalKey in existingExternalKeys ->
                     ExternalBillRowStatus.DUPLICATE to "交易单号已存在"
+                externalKey != null && fallbackBucketKey in existingManualFallbackBuckets ->
+                    ExternalBillRowStatus.SUSPECTED_DUPLICATE to "疑似与已有手记重复（时间与金额一致）"
                 externalKey == null && fallbackBucketKey in existingFallbackBuckets ->
                     ExternalBillRowStatus.SUSPECTED_DUPLICATE to "无单号，时间与金额疑似重复"
                 else -> ExternalBillRowStatus.IMPORTABLE to entry.forcedReason
@@ -638,8 +681,9 @@ object ExternalBillImporter {
 
     private fun findOriginalExpenseForRefund(
         refund: IntermediateRow,
-        allRows: List<IntermediateRow>
-    ): IntermediateRow? {
+        allRows: List<IntermediateRow>,
+        zoneId: ZoneId
+    ): RefundMatchResult {
         val refundBaseOrder = refund.orderId.substringBefore('_').takeIf { it.length >= 8 }
         val cleanRefundGoods = refund.goods
             .removePrefix("退款-")
@@ -649,29 +693,65 @@ object ExternalBillImporter {
 
         // Priority 1: Match by merchantOrderId or orderId prefix
         if (refund.merchantOrderId.length >= 6 || refundBaseOrder != null) {
-            allRows.firstOrNull { cand ->
+            val strongCandidates = allRows.filter { cand ->
                 cand !== refund &&
                     cand.txType == TransactionType.EXPENSE &&
-                    cand.forcedStatus == null &&
-                    cand.netCents > 0L &&
                     (
                         (refund.merchantOrderId.length >= 6 && cand.merchantOrderId == refund.merchantOrderId) ||
                             (refundBaseOrder != null && cand.orderId.isNotEmpty() && cand.orderId.startsWith(refundBaseOrder))
                         )
-            }?.let { return it }
+            }
+            if (strongCandidates.isNotEmpty()) {
+                val activeStrong = strongCandidates.filter {
+                    it.forcedStatus == null && it.netCents > 0L && !it.hasInlineRefund
+                }
+                if (activeStrong.size == 1) {
+                    return RefundMatchResult.Matched(activeStrong.single())
+                }
+                if (activeStrong.size > 1) {
+                    val exactMerchant = activeStrong.filter {
+                        refund.merchantOrderId.length >= 6 && it.merchantOrderId == refund.merchantOrderId
+                    }
+                    return if (exactMerchant.size == 1) {
+                        RefundMatchResult.Matched(exactMerchant.single())
+                    } else {
+                        RefundMatchResult.Ambiguous
+                    }
+                }
+                if (strongCandidates.any { it.hasInlineRefund }) {
+                    return RefundMatchResult.AlreadyInlineRefunded
+                }
+            }
         }
 
-        // Priority 2: Match same counterparty (+ goods hint) with original amount >= refund within 30 days prior
-        return allRows.lastOrNull { cand ->
-            cand !== refund &&
-                cand.txType == TransactionType.EXPENSE &&
-                cand.forcedStatus == null &&
-                cand.netCents >= refund.originalCents &&
-                cand.counterparty.isNotBlank() &&
-                cand.counterparty == refund.counterparty &&
-                cand.occurredAt <= refund.occurredAt &&
-                (cleanRefundGoods.isEmpty() || cand.goods.contains(cleanRefundGoods) || cleanRefundGoods.contains(cand.goods))
+        // Priority 2: Weak match same counterparty (+ goods hint) within 0..30 local calendar days prior
+        val refundDate = Instant.ofEpochMilli(refund.occurredAt).atZone(zoneId).toLocalDate()
+        val weakCandidates = allRows.filter { cand ->
+            if (cand === refund || cand.txType != TransactionType.EXPENSE || cand.forcedStatus != null) {
+                return@filter false
+            }
+            if (cand.hasInlineRefund || cand.netCents < refund.originalCents) return@filter false
+            if (cand.counterparty.isBlank() || cand.counterparty != refund.counterparty) return@filter false
+            if (cand.occurredAt > refund.occurredAt) return@filter false
+            val candDate = Instant.ofEpochMilli(cand.occurredAt).atZone(zoneId).toLocalDate()
+            val daysBetween = ChronoUnit.DAYS.between(candDate, refundDate)
+            if (daysBetween !in 0L..30L) return@filter false
+            cleanRefundGoods.isEmpty() ||
+                cand.goods.contains(cleanRefundGoods) ||
+                cleanRefundGoods.contains(cand.goods)
         }
+        if (weakCandidates.size == 1) {
+            return RefundMatchResult.Matched(weakCandidates.single())
+        }
+        if (weakCandidates.size > 1) {
+            val exactFullRefund = weakCandidates.filter { it.netCents == refund.originalCents }
+            return if (exactFullRefund.size == 1) {
+                RefundMatchResult.Matched(exactFullRefund.single())
+            } else {
+                RefundMatchResult.Ambiguous
+            }
+        }
+        return RefundMatchResult.NotFound
     }
 
     private fun detectPlatform(headers: List<String>, preamble: String): ExternalBillPlatform {

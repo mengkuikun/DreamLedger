@@ -55,4 +55,16 @@ class MonthlyBudgetCalculatorTest {
         assertEquals(1f, exceeded.progressRatio, 0.0001f)
         assertEquals(BudgetAlertLevel.EXCEEDED, exceeded.alertLevel)
     }
+
+    @Test
+    fun marksPastMonthFlagAccurately() {
+        val today = LocalDate.of(2026, 12, 25)
+        val past = MonthlyBudgetCalculator.calculate(3000_00L, 2400_00L, YearMonth.of(2026, 11), today)!!
+        val current = MonthlyBudgetCalculator.calculate(3000_00L, 2400_00L, YearMonth.of(2026, 12), today)!!
+        val future = MonthlyBudgetCalculator.calculate(3000_00L, 0L, YearMonth.of(2027, 1), today)!!
+
+        assertEquals(true, past.isPastMonth)
+        assertEquals(false, current.isPastMonth)
+        assertEquals(false, future.isPastMonth)
+    }
 }

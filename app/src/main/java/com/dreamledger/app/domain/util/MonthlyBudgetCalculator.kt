@@ -45,7 +45,8 @@ object MonthlyBudgetCalculator {
             dailyAllowanceCents = dailyAllowance,
             progressRatio = rawRatio.toFloat().coerceIn(0f, 1f),
             percentageInt = percentage,
-            alertLevel = level
+            alertLevel = level,
+            isPastMonth = selectedMonth.isBefore(todayMonth)
         )
     }
 }

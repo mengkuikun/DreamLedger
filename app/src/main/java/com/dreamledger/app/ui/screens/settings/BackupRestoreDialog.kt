@@ -304,8 +304,13 @@ private fun SummaryComparisonCard(
             fontSize = 15.sp,
             fontWeight = FontWeight.Bold
         )
+        val accountCategoryLine = if (summary.transactionCount == 0 && summary.nonZeroAccountCount > 0) {
+            "${summary.accountCount} 账户（${summary.nonZeroAccountCount} 个有余额）· ${summary.categoryCount} 分类"
+        } else {
+            "${summary.accountCount} 账户 · ${summary.categoryCount} 分类"
+        }
         Text(
-            text = "${summary.accountCount} 账户 · ${summary.categoryCount} 分类",
+            text = accountCategoryLine,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             fontSize = 11.sp
         )

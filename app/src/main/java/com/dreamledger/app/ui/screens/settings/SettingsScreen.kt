@@ -629,7 +629,7 @@ fun SettingsScreen(
     OverlayDialog(
         show = showClearConfirm,
         title = "清空全部账单并归零余额？",
-        summary = "此操作不可撤销，建议先导出 JSON 或 WebDAV 备份。",
+        summary = "清空前将自动留存本地安全快照（可在数据备份区一键回滚），但仍建议重要数据先导出备份。",
         onDismissRequest = { showClearConfirm = false }
     ) {
         Row(

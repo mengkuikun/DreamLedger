@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -248,9 +249,16 @@ fun WalletCardDeck(
         }
 
         val rearLayers = visibleStackedRearLayers(accounts.size)
-        val continuousPage = pagerState.currentPage + pagerState.currentPageOffsetFraction
-        val (floorPage, localPhase) = decomposeContinuousPagerPosition(continuousPage)
         val visibleSlotCount = minOf(accounts.size, rearLayers + 2)
+        val advanceToNextCard: () -> Unit = {
+            val nextPage = (pagerState.targetPage + 1).coerceAtMost(totalPages - 1)
+            scope.launch {
+                pagerState.animateScrollToPage(
+                    page = nextPage,
+                    animationSpec = WalletDeckSnapSpringSpec
+                )
+            }
+        }
 
         Column(
             modifier = modifier.fillMaxSize(),
@@ -267,42 +275,18 @@ fun WalletCardDeck(
                         .zIndex(10f)
                         .then(deckStageModifier)
                 ) {
-                    // Layer 1: Unclipped 3D high-arc loop-back stacked cards (up to 4 cards visible)
-                    for (slotK in 0 until visibleSlotCount) {
-                        val vPage = floorPage + slotK
-                        val pageOffset = slotK.toFloat() - localPhase
-                        val pose = computeVerticalArcDeckPose(
-                            pageOffset = pageOffset,
-                            totalCards = accounts.size,
-                            layerStepDp = verticalLayerStepDp
-                        )
-                        if (pose.alpha > 0.01f) {
-                            val cardAccount = accounts[wrapCardIndex(vPage, accounts.size)]
-                            key(cardAccount.id) {
-                                PhysicalWalletCard(
-                                    account = cardAccount,
-                                    totalPositiveAssetsCents = totalPositiveAssetsCents,
-                                    currencySymbol = currencySymbol,
-                                    privacyMaskEnabled = privacyMaskEnabled,
-                                    dimAlpha = pose.dimAlpha,
-                                    clickEnabled = false,
-                                    onClick = {},
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(cardHeightDp.dp)
-                                        .zIndex(pose.zIndex)
-                                        .graphicsLayer {
-                                            translationY = with(density) { pose.offsetYDp.dp.toPx() }
-                                            scaleX = pose.scale
-                                            scaleY = pose.scale
-                                            rotationX = pose.rotationXDeg
-                                            cameraDistance = 14f * density.density
-                                            alpha = pose.alpha
-                                        }
-                                )
-                            }
-                        }
-                    }
+                    // Layer 1: Isolated 3D card stage so 120Hz/144Hz drag frames never recompose
+                    // the Pager shell, indicator row, or lower account detail panel.
+                    VerticalWalletCardStage(
+                        pagerState = pagerState,
+                        accounts = accounts,
+                        visibleSlotCount = visibleSlotCount,
+                        cardHeightDp = cardHeightDp,
+                        layerStepDp = verticalLayerStepDp,
+                        totalPositiveAssetsCents = totalPositiveAssetsCents,
+                        currencySymbol = currencySymbol,
+                        privacyMaskEnabled = privacyMaskEnabled
+                    )
 
                     // Layer 2: Official Compose VerticalPager on top (zIndex 50f) owns bidirectional drag, fling & taps
                     VerticalPager(
@@ -322,15 +306,9 @@ fun WalletCardDeck(
                                         .height(frontYDp.dp)
                                         .clickable(
                                             interactionSource = remember { MutableInteractionSource() },
-                                            indication = null
-                                        ) {
-                                            scope.launch {
-                                                pagerState.animateScrollToPage(
-                                                    page = (pagerState.currentPage + 1).coerceAtMost(totalPages - 1),
-                                                    animationSpec = WalletDeckSnapSpringSpec
-                                                )
-                                            }
-                                        }
+                                            indication = null,
+                                            onClick = advanceToNextCard
+                                        )
                                 )
                             }
                             Box(
@@ -361,46 +339,18 @@ fun WalletCardDeck(
                 ) {
                     val cardWidthDp = (maxWidth.value - rightPeekTotalDp).coerceAtLeast(220f)
 
-                    // Layer 1: Unclipped 3D right-stacked cards with exact peeking strips & side-arc loop-back
-                    for (slotK in 0 until visibleSlotCount) {
-                        val hPage = floorPage + slotK
-                        val pageOffset = slotK.toFloat() - localPhase
-                        val pose = computeHorizontalArcDeckPose(
-                            pageOffset = pageOffset,
-                            totalCards = accounts.size,
-                            cardWidthDp = cardWidthDp,
-                            layerStepDp = horizontalLayerStepDp
-                        )
-                        if (pose.alpha > 0.01f) {
-                            val cardAccount = accounts[wrapCardIndex(hPage, accounts.size)]
-                            key(cardAccount.id) {
-                                PhysicalWalletCard(
-                                    account = cardAccount,
-                                    totalPositiveAssetsCents = totalPositiveAssetsCents,
-                                    currencySymbol = currencySymbol,
-                                    privacyMaskEnabled = privacyMaskEnabled,
-                                    dimAlpha = pose.dimAlpha,
-                                    clickEnabled = false,
-                                    onClick = {},
-                                    modifier = Modifier
-                                        .align(Alignment.CenterStart)
-                                        .width(cardWidthDp.dp)
-                                        .height(cardHeightDp.dp)
-                                        .zIndex(pose.zIndex)
-                                        .graphicsLayer {
-                                            translationX = with(density) { pose.offsetXDp.dp.toPx() }
-                                            translationY = with(density) { pose.offsetYDp.dp.toPx() }
-                                            scaleX = pose.scale
-                                            scaleY = pose.scale
-                                            rotationY = pose.rotationYDeg
-                                            rotationZ = pose.rotationZDeg
-                                            cameraDistance = 14f * density.density
-                                            alpha = pose.alpha
-                                        }
-                                )
-                            }
-                        }
-                    }
+                    // Layer 1: Isolated 3D right-stacked card stage
+                    HorizontalWalletCardStage(
+                        pagerState = pagerState,
+                        accounts = accounts,
+                        visibleSlotCount = visibleSlotCount,
+                        cardWidthDp = cardWidthDp,
+                        cardHeightDp = cardHeightDp,
+                        layerStepDp = horizontalLayerStepDp,
+                        totalPositiveAssetsCents = totalPositiveAssetsCents,
+                        currencySymbol = currencySymbol,
+                        privacyMaskEnabled = privacyMaskEnabled
+                    )
 
                     // Layer 2: Official Compose HorizontalPager on top (zIndex 50f) owns bidirectional drag, fling & taps
                     HorizontalPager(
@@ -432,15 +382,9 @@ fun WalletCardDeck(
                                         .fillMaxHeight()
                                         .clickable(
                                             interactionSource = remember { MutableInteractionSource() },
-                                            indication = null
-                                        ) {
-                                            scope.launch {
-                                                pagerState.animateScrollToPage(
-                                                    page = (pagerState.currentPage + 1).coerceAtMost(totalPages - 1),
-                                                    animationSpec = WalletDeckSnapSpringSpec
-                                                )
-                                            }
-                                        }
+                                            indication = null,
+                                            onClick = advanceToNextCard
+                                        )
                                 )
                             }
                         }
@@ -505,12 +449,7 @@ fun WalletCardDeck(
                                 .background(MiuixTheme.colorScheme.surfaceContainer)
                                 .clickable {
                                     currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    scope.launch {
-                                        pagerState.animateScrollToPage(
-                                            page = (pagerState.currentPage + 1).coerceAtMost(totalPages - 1),
-                                            animationSpec = WalletDeckSnapSpringSpec
-                                        )
-                                    }
+                                    advanceToNextCard()
                                 }
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
@@ -547,6 +486,119 @@ fun WalletCardDeck(
                         onTransfer = { onQuickTransfer(activeAcc.id) },
                         onQuickExpense = { onQuickExpense(activeAcc.id) },
                         onEditTransaction = onEditTransaction
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VerticalWalletCardStage(
+    pagerState: PagerState,
+    accounts: List<AccountModel>,
+    visibleSlotCount: Int,
+    cardHeightDp: Float,
+    layerStepDp: Float,
+    totalPositiveAssetsCents: Long,
+    currencySymbol: String,
+    privacyMaskEnabled: Boolean
+) {
+    val density = LocalDensity.current
+    val continuousPage = pagerState.currentPage + pagerState.currentPageOffsetFraction
+    val (floorPage, localPhase) = decomposeContinuousPagerPosition(continuousPage)
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        for (slotK in 0 until visibleSlotCount) {
+            val vPage = floorPage + slotK
+            val pageOffset = slotK.toFloat() - localPhase
+            val pose = computeVerticalArcDeckPose(
+                pageOffset = pageOffset,
+                totalCards = accounts.size,
+                layerStepDp = layerStepDp
+            )
+            if (pose.alpha > 0.01f) {
+                val cardAccount = accounts[wrapCardIndex(vPage, accounts.size)]
+                key(cardAccount.id) {
+                    PhysicalWalletCard(
+                        account = cardAccount,
+                        totalPositiveAssetsCents = totalPositiveAssetsCents,
+                        currencySymbol = currencySymbol,
+                        privacyMaskEnabled = privacyMaskEnabled,
+                        dimAlpha = pose.dimAlpha,
+                        clickEnabled = false,
+                        onClick = {},
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(cardHeightDp.dp)
+                            .zIndex(pose.zIndex)
+                            .graphicsLayer {
+                                translationY = with(density) { pose.offsetYDp.dp.toPx() }
+                                scaleX = pose.scale
+                                scaleY = pose.scale
+                                rotationX = pose.rotationXDeg
+                                cameraDistance = 14f * density.density
+                                alpha = pose.alpha
+                            }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HorizontalWalletCardStage(
+    pagerState: PagerState,
+    accounts: List<AccountModel>,
+    visibleSlotCount: Int,
+    cardWidthDp: Float,
+    cardHeightDp: Float,
+    layerStepDp: Float,
+    totalPositiveAssetsCents: Long,
+    currencySymbol: String,
+    privacyMaskEnabled: Boolean
+) {
+    val density = LocalDensity.current
+    val continuousPage = pagerState.currentPage + pagerState.currentPageOffsetFraction
+    val (floorPage, localPhase) = decomposeContinuousPagerPosition(continuousPage)
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        for (slotK in 0 until visibleSlotCount) {
+            val hPage = floorPage + slotK
+            val pageOffset = slotK.toFloat() - localPhase
+            val pose = computeHorizontalArcDeckPose(
+                pageOffset = pageOffset,
+                totalCards = accounts.size,
+                cardWidthDp = cardWidthDp,
+                layerStepDp = layerStepDp
+            )
+            if (pose.alpha > 0.01f) {
+                val cardAccount = accounts[wrapCardIndex(hPage, accounts.size)]
+                key(cardAccount.id) {
+                    PhysicalWalletCard(
+                        account = cardAccount,
+                        totalPositiveAssetsCents = totalPositiveAssetsCents,
+                        currencySymbol = currencySymbol,
+                        privacyMaskEnabled = privacyMaskEnabled,
+                        dimAlpha = pose.dimAlpha,
+                        clickEnabled = false,
+                        onClick = {},
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .width(cardWidthDp.dp)
+                            .height(cardHeightDp.dp)
+                            .zIndex(pose.zIndex)
+                            .graphicsLayer {
+                                translationX = with(density) { pose.offsetXDp.dp.toPx() }
+                                translationY = with(density) { pose.offsetYDp.dp.toPx() }
+                                scaleX = pose.scale
+                                scaleY = pose.scale
+                                rotationY = pose.rotationYDeg
+                                rotationZ = pose.rotationZDeg
+                                cameraDistance = 14f * density.density
+                                alpha = pose.alpha
+                            }
                     )
                 }
             }

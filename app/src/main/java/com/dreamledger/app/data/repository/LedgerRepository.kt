@@ -206,9 +206,12 @@ class LedgerRepository @Inject constructor(
         }
 
     suspend fun getExistingBillSignatures(): List<com.dreamledger.app.data.importer.ExistingBillSignature> =
-        transactionDao.getAll().map { entity ->
+        transactionDao.getAll().mapNotNull { entity ->
+            if (entity.importBatchId == DatabaseSeeder.DEMO_BATCH_ID) return@mapNotNull null
+            val txType = runCatching { TransactionType.valueOf(entity.type) }.getOrDefault(TransactionType.EXPENSE)
+            if (txType == TransactionType.TRANSFER) return@mapNotNull null
             com.dreamledger.app.data.importer.ExistingBillSignature(
-                type = runCatching { TransactionType.valueOf(entity.type) }.getOrDefault(TransactionType.EXPENSE),
+                type = txType,
                 amountCents = entity.amountCents,
                 occurredAt = entity.occurredAt,
                 externalTxKey = entity.externalTxKey
@@ -438,6 +441,7 @@ internal class LedgerTransactionCoordinator(
         var insertedCount = 0
         var insertedExpenseCents = 0L
         var insertedIncomeCents = 0L
+        val insertedItems = ArrayList<com.dreamledger.app.data.importer.ExternalBillPreviewItem>(importable.size)
 
         runInTransaction {
             for (item in importable) {
@@ -458,6 +462,7 @@ internal class LedgerTransactionCoordinator(
                         applyBalanceImpact(entity, reverse = false)
                     }
                     insertedCount++
+                    insertedItems.add(item)
                     if (item.type == TransactionType.EXPENSE) {
                         insertedExpenseCents += item.amountCents
                     } else if (item.type == TransactionType.INCOME) {
@@ -481,9 +486,9 @@ internal class LedgerTransactionCoordinator(
                 )
             }
 
-            // Persist user category/account corrections as learned merchant rules
-            val learnedRules = importable
-                .filter { it.userEditedRule && it.merchantKey.isNotBlank() && it.categoryId != null }
+            // Persist user category corrections as category-only merchant rules (never bind payment account)
+            val learnedRules = insertedItems
+                .filter { it.userEditedCategory && it.merchantKey.isNotBlank() && it.categoryId != null }
                 .associateBy { it.merchantKey }
                 .values
                 .map { item ->
@@ -491,7 +496,7 @@ internal class LedgerTransactionCoordinator(
                         merchantKey = item.merchantKey,
                         type = item.type.name,
                         categoryId = item.categoryId!!,
-                        accountId = item.accountId,
+                        accountId = null,
                         updatedAt = now
                     )
                 }

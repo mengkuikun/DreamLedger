@@ -112,8 +112,13 @@ data class LedgerSummarySnapshot(
     val accountCount: Int,
     val categoryCount: Int,
     val transactionCount: Int,
-    val latestOccurredAt: Long?
-)
+    val latestOccurredAt: Long?,
+    val nonZeroAccountCount: Int = 0,
+    val importBatchCount: Int = 0
+) {
+    val hasDataToClear: Boolean
+        get() = transactionCount > 0 || nonZeroAccountCount > 0 || importBatchCount > 0
+}
 
 @Immutable
 data class BackupRestorePreview(
@@ -383,7 +388,9 @@ object BackupValidator {
                 accountCount = validated.accounts.size,
                 categoryCount = validated.categories.size,
                 transactionCount = validated.transactions.size,
-                latestOccurredAt = validated.latestOccurredAt
+                latestOccurredAt = validated.latestOccurredAt,
+                nonZeroAccountCount = validated.accounts.count { it.balanceCents != 0L },
+                importBatchCount = validated.importBatches.size
             ),
             skippedTransactionCount = validated.skippedTransactionCount,
             skippedMerchantRuleCount = validated.skippedMerchantRuleCount,
@@ -422,11 +429,8 @@ object BackupValidator {
             val verifyText = tempFile.readText(Charsets.UTF_8)
             BackupSerializer.decode(verifyText)
 
-            if (targetFile.exists() && !targetFile.delete()) {
-                // On POSIX systems renameTo overwrites, but copy fallback handles edge cases
-                tempFile.copyTo(targetFile, overwrite = true)
-                tempFile.delete()
-            } else if (!tempFile.renameTo(targetFile)) {
+            // Prefer direct same-directory atomic rename (POSIX/Android replaces target without deleting first)
+            if (!tempFile.renameTo(targetFile)) {
                 tempFile.copyTo(targetFile, overwrite = true)
                 tempFile.delete()
             }
@@ -454,11 +458,14 @@ class BackupManager @Inject constructor(
         val accounts = database.accountDao().getAll()
         val categories = database.categoryDao().getAll()
         val transactions = database.transactionDao().getAll()
+        val importBatches = database.importBatchDao().getAll()
         LedgerSummarySnapshot(
             accountCount = accounts.size,
             categoryCount = categories.size,
             transactionCount = transactions.size,
-            latestOccurredAt = transactions.maxOfOrNull { it.occurredAt }
+            latestOccurredAt = transactions.maxOfOrNull { it.occurredAt },
+            nonZeroAccountCount = accounts.count { it.balanceCents != 0L },
+            importBatchCount = importBatches.size
         )
     }
 

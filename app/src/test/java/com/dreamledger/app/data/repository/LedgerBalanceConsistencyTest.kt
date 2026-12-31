@@ -169,6 +169,7 @@ class LedgerBalanceConsistencyTest {
         val accountDao: InMemoryAccountDao,
         val transactionDao: InMemoryTransactionDao,
         val importBatchDao: InMemoryImportBatchDao,
+        val merchantRuleDao: InMemoryMerchantRuleDao,
         val coordinator: LedgerTransactionCoordinator
     )
 
@@ -192,7 +193,7 @@ class LedgerBalanceConsistencyTest {
             merchantRuleDao = ruleDao,
             runInTransaction = { block -> block() }
         )
-        return Harness(accDao, txDao, batchDao, coordinator)
+        return Harness(accDao, txDao, batchDao, ruleDao, coordinator)
     }
 
     private fun samplePreviewItem(
@@ -405,5 +406,53 @@ class LedgerBalanceConsistencyTest {
         assertEquals(1, firstInserted)
         assertEquals(0, secondInserted)
         assertEquals(80_000L, h.accountDao.getById(1L)!!.balanceCents)
+    }
+
+    @Test
+    fun merchantRuleLearningSavesCategoryOnlyWithoutBindingAccountAndSkipsUninsertedDuplicates() = runTest {
+        val h = createHarness()
+
+        // M1/M3/M4: Same merchant across two different accounts with category edited -> rule stores accountId = null
+        val rowA = samplePreviewItem(
+            id = "r1",
+            accountId = 1L,
+            externalTxKey = "WECHAT:M1_A"
+        ).copy(categoryId = 2L, userEditedCategory = true)
+        val rowB = samplePreviewItem(
+            id = "r2",
+            accountId = 2L,
+            externalTxKey = "WECHAT:M1_B"
+        ).copy(categoryId = 2L, userEditedCategory = true)
+        // Row with only account changed (userEditedCategory = false) -> must NOT create a merchant rule
+        val rowAccountOnly = samplePreviewItem(
+            id = "r3",
+            accountId = 2L,
+            externalTxKey = "WECHAT:M1_C"
+        ).copy(merchantKey = "美团外卖|EXPENSE", categoryId = 1L, userEditedCategory = false)
+
+        h.coordinator.importExternalBatch(
+            platform = ExternalBillPlatform.WECHAT,
+            fileName = "rules.xlsx",
+            items = listOf(rowA, rowB, rowAccountOnly),
+            updateAccountBalances = false
+        )
+
+        val rules = h.merchantRuleDao.getAll()
+        assertEquals(1, rules.size)
+        val learned = rules.single()
+        assertEquals("星巴克", learned.merchantKey)
+        assertEquals(2L, learned.categoryId)
+        assertEquals(null, learned.accountId)
+
+        // Duplicate row ignored by unique externalTxKey must NOT overwrite learned category rule
+        val dupIgnored = rowA.copy(id = "r4", categoryId = 9L, userEditedCategory = true)
+        val insertedDup = h.coordinator.importExternalBatch(
+            platform = ExternalBillPlatform.WECHAT,
+            fileName = "rules_dup.xlsx",
+            items = listOf(dupIgnored),
+            updateAccountBalances = false
+        )
+        assertEquals(0, insertedDup)
+        assertEquals(2L, h.merchantRuleDao.getAll().single().categoryId)
     }
 }

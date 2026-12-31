@@ -241,4 +241,84 @@ class BackupSafetyValidationTest {
         assertNull(validPreview.blockingReason)
         assertEquals(1, validPreview.backupSummary.transactionCount)
     }
+
+    @Test
+    fun hasDataToClearProtectsZeroTransactionNonZeroBalancesAndLeftoverBatches() {
+        // C1: 0 transactions, single account with 8,000 yuan balance -> must protect
+        val c1Payload = BackupPayload(
+            schemaVersion = 2,
+            exportedAt = 1_766_000_000_000L,
+            accounts = listOf(sampleAccount(1L).copy(balanceCents = 800_000L)),
+            categories = listOf(sampleCategory(1L)),
+            transactions = emptyList()
+        )
+        val c1Preview = BackupValidator.inspectForRestore(
+            rawJson = BackupSerializer.encode(c1Payload),
+            sourceLabel = "c1.json",
+            currentSummary = currentNonEmpty,
+            isSafetySnapshot = true
+        )
+        assertEquals(0, c1Preview.backupSummary.transactionCount)
+        assertEquals(1, c1Preview.backupSummary.nonZeroAccountCount)
+        assertTrue(c1Preview.backupSummary.hasDataToClear)
+
+        // C2: 0 transactions, +8,000 and -8,000 (net worth 0, including liability / non-net-worth) -> must protect both
+        val c2Payload = c1Payload.copy(
+            accounts = listOf(
+                sampleAccount(1L).copy(balanceCents = 800_000L, includeInNetWorth = true),
+                sampleAccount(2L).copy(name = "信用账户", type = "CREDIT", balanceCents = -800_000L, includeInNetWorth = false)
+            )
+        )
+        val c2Preview = BackupValidator.inspectForRestore(
+            rawJson = BackupSerializer.encode(c2Payload),
+            sourceLabel = "c2.json",
+            currentSummary = currentNonEmpty,
+            isSafetySnapshot = true
+        )
+        assertEquals(2, c2Preview.backupSummary.nonZeroAccountCount)
+        assertTrue(c2Preview.backupSummary.hasDataToClear)
+
+        // C3: 0 transactions, all zero balances, no import batches -> truly empty, preserve existing snapshot
+        val c3Summary = LedgerSummarySnapshot(
+            accountCount = 5,
+            categoryCount = 16,
+            transactionCount = 0,
+            latestOccurredAt = null,
+            nonZeroAccountCount = 0,
+            importBatchCount = 0
+        )
+        assertFalse(c3Summary.hasDataToClear)
+
+        // Leftover import batch alone also triggers snapshot protection
+        val batchOnlySummary = c3Summary.copy(importBatchCount = 1)
+        assertTrue(batchOnlySummary.hasDataToClear)
+    }
+
+    @Test
+    fun atomicSnapshotOverwritesExistingValidFileCleanly() {
+        val tempDir = Files.createTempDirectory("dreamledger_snapshot_replace").toFile()
+        try {
+            val snapshotFile = File(tempDir, "backups/pre_restore_safety.json")
+            val firstPayload = BackupPayload(
+                schemaVersion = 2,
+                exportedAt = 1_766_000_000_000L,
+                accounts = listOf(sampleAccount(1L).copy(balanceCents = 500_000L)),
+                categories = listOf(sampleCategory(1L)),
+                transactions = emptyList()
+            )
+            val secondPayload = firstPayload.copy(
+                exportedAt = 1_766_000_999_000L,
+                accounts = listOf(sampleAccount(1L).copy(balanceCents = 800_000L))
+            )
+
+            BackupValidator.writeSnapshotAtomicallyOrThrow(snapshotFile, BackupSerializer.encode(firstPayload))
+            assertEquals(500_000L, BackupSerializer.decode(snapshotFile.readText()).accounts.single().balanceCents)
+
+            BackupValidator.writeSnapshotAtomicallyOrThrow(snapshotFile, BackupSerializer.encode(secondPayload))
+            assertEquals(800_000L, BackupSerializer.decode(snapshotFile.readText()).accounts.single().balanceCents)
+            assertFalse("Temp sibling file should not linger", File(snapshotFile.parentFile, "${snapshotFile.name}.tmp").exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

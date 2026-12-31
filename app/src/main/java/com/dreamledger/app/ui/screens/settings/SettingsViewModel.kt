@@ -304,7 +304,7 @@ class SettingsViewModel @Inject constructor(
     fun setMonthlyBudgetCents(cents: Long) {
         viewModelScope.launch {
             preferencesRepository.setMonthlyBudgetCents(cents.coerceAtLeast(0L))
-            bannerFlow.value = if (cents > 0L) "已更新月度预算" else "已关闭月度预算提醒"
+            bannerFlow.value = if (cents > 0L) "已更新每月默认预算" else "已关闭月度预算提醒"
         }
     }
 
@@ -369,34 +369,46 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    private var isClearingLedger = false
+
     fun clearDemoTransactions() {
+        if (isClearingLedger) return
+        isClearingLedger = true
         viewModelScope.launch {
-            runCatching {
-                val summary = backupManager.getCurrentLedgerSummary()
-                val createdSnapshot = if (summary.transactionCount > 0) {
+            try {
+                val cleared = runCatching {
+                    val summary = backupManager.getCurrentLedgerSummary()
+                    if (!summary.hasDataToClear) {
+                        return@runCatching false
+                    }
                     backupManager.createSafetySnapshotOrThrow()
+                    ledgerRepository.clearAllTransactionsAndResetBalances()
                     true
-                } else {
-                    false
                 }
-                ledgerRepository.clearAllTransactionsAndResetBalances()
-                createdSnapshot
-            }.onSuccess { createdSnapshot ->
-                val snapshotMeta = backupManager.getSafetySnapshotMeta()
-                backupRestoreFlow.update { it.copy(safetySnapshot = snapshotMeta) }
-                DreamLogger.i(
-                    "Settings",
-                    "Cleared all transactions and reset balances (preClearSnapshot=$createdSnapshot)",
-                    alwaysRecord = true
-                )
-                bannerFlow.value = if (createdSnapshot) {
-                    "已清空全部账单并归零余额（清空前已自动留存安全快照，可随时回滚）"
-                } else {
-                    "已清空全部账单并归零账户余额"
+                cleared.onSuccess { didClear ->
+                    if (!didClear) {
+                        DreamLogger.i(
+                            "Settings",
+                            "Skipped clearAllTransactionsAndResetBalances because ledger is already empty",
+                            alwaysRecord = true
+                        )
+                        bannerFlow.value = "当前账本已是空的，无需重复清空"
+                    } else {
+                        val snapshotMeta = backupManager.getSafetySnapshotMeta()
+                        backupRestoreFlow.update { it.copy(safetySnapshot = snapshotMeta) }
+                        DreamLogger.i(
+                            "Settings",
+                            "Cleared all transactions and reset balances (preClearSnapshot=true)",
+                            alwaysRecord = true
+                        )
+                        bannerFlow.value = "已清空全部账单并归零余额（清空前已自动留存安全快照，可随时回滚）"
+                    }
+                }.onFailure { err ->
+                    DreamLogger.e("Settings", "Clear all transactions aborted", err)
+                    bannerFlow.value = "清空已中止：${err.message ?: "无法创建安全快照，原账本未受影响"}"
                 }
-            }.onFailure { err ->
-                DreamLogger.e("Settings", "Clear all transactions aborted", err)
-                bannerFlow.value = "清空已中止：${err.message ?: "无法创建安全快照"}"
+            } finally {
+                isClearingLedger = false
             }
         }
     }
@@ -766,7 +778,7 @@ class SettingsViewModel @Inject constructor(
                         categoryIconKey = category.iconKey,
                         categoryColorArgb = category.colorArgb,
                         needsCategoryReview = false,
-                        userEditedRule = true
+                        userEditedCategory = true
                     )
                 } else {
                     item
@@ -783,8 +795,7 @@ class SettingsViewModel @Inject constructor(
                 if (item.id == itemId) {
                     item.copy(
                         accountId = account.id,
-                        accountName = account.name,
-                        userEditedRule = true
+                        accountName = account.name
                     )
                 } else {
                     item
@@ -802,16 +813,12 @@ class SettingsViewModel @Inject constructor(
                 else when (item.status) {
                     ExternalBillRowStatus.SUSPECTED_DUPLICATE -> item.copy(
                         status = ExternalBillRowStatus.IMPORTABLE,
-                        statusReason = "已手动确认导入（原疑似重复）"
+                        statusReason = "已手动确认导入"
                     )
-                    ExternalBillRowStatus.IMPORTABLE -> if (item.externalTxKey == null) {
-                        item.copy(
-                            status = ExternalBillRowStatus.SUSPECTED_DUPLICATE,
-                            statusReason = "已手动排除（疑似重复）"
-                        )
-                    } else {
-                        item
-                    }
+                    ExternalBillRowStatus.IMPORTABLE -> item.copy(
+                        status = ExternalBillRowStatus.SUSPECTED_DUPLICATE,
+                        statusReason = "已手动跳过（不导入）"
+                    )
                     else -> item
                 }
             }
@@ -825,6 +832,7 @@ class SettingsViewModel @Inject constructor(
 
     fun confirmExternalBillImport(onCompleted: () -> Unit) {
         val currentState = externalImportFlow.value
+        if (currentState.isImporting) return
         val preview = currentState.preview ?: return
         if (preview.importableItems.isEmpty()) return
         val updateBalances = currentState.updateAccountBalances
