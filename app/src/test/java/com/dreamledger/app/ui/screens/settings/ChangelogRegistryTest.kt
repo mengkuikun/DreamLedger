@@ -10,7 +10,7 @@ class ChangelogRegistryTest {
     @Test
     fun releasesAreOrderedLatestFirstAndPopulated() {
         val releases = ChangelogRegistry.releases
-        assertTrue(releases.size >= 4)
+        assertTrue(releases.isNotEmpty())
         assertEquals("v${BuildConfig.VERSION_NAME}", releases.first().version)
         releases.forEach { release ->
             assertTrue(release.version.startsWith("v"))

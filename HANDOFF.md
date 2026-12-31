@@ -7,11 +7,11 @@
 ## 1. 当前代码与发布基线
 
 - **仓库**：`mengkuikun/DreamLedger`（**Public 公开仓库**，开源协议 **Apache-2.0**，见 [`LICENSE`](LICENSE)）
-- **分支与同步状态**：`main` 与 `origin/main` 完全同步（含 `v1.0.0-beta.5` 发版提交与 Tag）
-- **最新已发布版本**：`v1.0.0-beta.5`（`versionCode = 5`，`versionName = "1.0.0-beta.5"`，GitHub Pre-release）
-  - Release 页：`https://github.com/mengkuikun/DreamLedger/releases/tag/v1.0.0-beta.5`
-  - 附件：`DreamLedger-v1.0.0-beta.5-release.apk` + `SHA256SUMS.txt`（由 GitHub Actions 自动完成单测、`lintDebug`、`REQUIRE_RELEASE_SIGNING=true` 与 `apksigner` 永久证书指纹强比对后自动上传）
-- **自动化验证基线**：22 个测试套件 **85 / 85** JVM 单测与端到端回归通过；`lintDebug` **0 错误**；Debug & Release R8 **0 编译警告**。
+- **分支与同步状态**：`main` 与 `origin/main` 完全同步（含首个正式版 `v1.0.0` 发版提交与 Tag）
+- **最新已发布版本**：`v1.0.0`（`versionCode = 6`，`versionName = "1.0.0"`，首个稳定正式版）
+  - Release 页：`https://github.com/mengkuikun/DreamLedger/releases/tag/v1.0.0`
+  - 附件：`DreamLedger-v1.0.0-release.apk` + `SHA256SUMS.txt`（由 GitHub Actions 自动完成单测、`lintDebug`、`REQUIRE_RELEASE_SIGNING=true` 与 `apksigner` 永久证书指纹强比对后自动上传）
+- **自动化验证基线**：22 个测试套件 **93 / 93** JVM 单测与端到端回归通过；`lintDebug` **0 错误、0 警告**；Debug & Release R8 **0 编译警告**。
 
 ---
 
@@ -70,10 +70,10 @@
 
 ## 5. 下一阶段更新方向备忘（按需由用户挑选排期）
 
-### A. 近期遗留打磨与发版（优先备忘，勿忘）
+### A. 近期遗留打磨（按需排期）
 1. **关于页品牌头卡（`AboutBrandHeroCard`）视觉背景二次打磨**：保留当前已对齐 Miuix `PressFeedbackType.Tilt` 的 3D 按压手感与点图标彩蛋，下版本重新设计卡片背景构图与材质（用户反馈当前磨砂银币背景仍较一般）。
 2. **可选微调 · 引导弹窗防跳广告工具误杀**：真机日志实锤，手机开启 GKD / 李跳跳等全局跳开屏广告无障碍服务时，会在首次启动约 570ms 后自动点击 [`SpotlightOnboardingOverlay.kt`](app/src/main/java/com/dreamledger/app/ui/components/onboarding/SpotlightOnboardingOverlay.kt) 右上角「跳过」按钮导致引导被关闭（非 App 本身 Bug，当前按用户意见暂不动，后续若想兼顾跳广告用户可将文案改为「退出引导」或「暂不查看」）。
-3. **真机覆盖验证后切 `v1.0.0` 正式版（`versionCode = 6`）**：用 `beta.4` 通过 App 内更新直接升级到 `beta.5`，确认三档更新提醒、双模式 3D 卡包、冷启动引导与设置页修复均无异常后，按规范归并更新日志并发布首个正式版 `v1.0.0`。
+3. **v1.1.0 推荐首批高价值功能**：统计页点分类看明细 + 账单页跨月搜索筛选、删除账单 3 秒撤销条（Snackbar）、桌面快捷方式（App Shortcuts）、生物识别应用锁（BiometricPrompt）。
 
 ### B. 记账效率与财务能力
 5. **删除撤销条（Miuix `SnackbarHost`）**：删除账单后底部浮现 3 秒「已删除 · 撤销」轻提示条，防误删更顺手。
