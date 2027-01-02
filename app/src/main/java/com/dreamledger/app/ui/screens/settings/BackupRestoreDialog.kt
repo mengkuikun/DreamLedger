@@ -193,13 +193,19 @@ fun BackupRestoreConfirmDialog(
                             }
                         }
 
-                        if (!preview.isSafetySnapshot) {
-                            AlertBox(
-                                text = "安全保护：覆盖前会强制在本地写入一份恢复前安全快照；若快照写入失败将立即中止恢复，绝不改动原账本。",
-                                tint = MiuixTheme.colorScheme.primary,
-                                background = MiuixTheme.colorScheme.primary.copy(alpha = 0.08f)
-                            )
+                        val protectionText = when {
+                            !preview.currentSummary.hasDataToClear ->
+                                "当前账本为空，恢复后不会生成多余的 0 笔空快照。"
+                            preview.isSafetySnapshot ->
+                                "安全保护：回滚前会自动把当前账本反向保存为新的安全快照；若误点回滚，可随时再次回滚无损撤回。"
+                            else ->
+                                "安全保护：覆盖前会强制在本地写入一份恢复前安全快照；若快照写入失败将立即中止恢复，绝不改动原账本。"
                         }
+                        AlertBox(
+                            text = protectionText,
+                            tint = MiuixTheme.colorScheme.primary,
+                            background = MiuixTheme.colorScheme.primary.copy(alpha = 0.08f)
+                        )
                     }
                 }
 
@@ -267,7 +273,7 @@ fun BackupRestoreConfirmDialog(
                         },
                         enabled = canConfirm,
                         colors = ButtonDefaults.textButtonColorsPrimary(),
-                        onClick = { onConfirmRestore(emptyConfirmed || preview.isSafetySnapshot) },
+                        onClick = { onConfirmRestore(emptyConfirmed) },
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 46.dp)

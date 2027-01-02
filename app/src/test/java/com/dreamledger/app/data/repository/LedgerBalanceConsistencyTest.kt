@@ -77,6 +77,7 @@ class LedgerBalanceConsistencyTest {
             flow.map { list -> list.filter { it.occurredAt in startMillis until endMillis } }
         override fun observeRecentForAccount(accountId: Long, limit: Int): Flow<List<TransactionEntity>> =
             flow.map { list -> list.filter { it.accountId == accountId || it.targetAccountId == accountId }.take(limit) }
+        override fun observeAll(): Flow<List<TransactionEntity>> = flow
         override suspend fun getAll(): List<TransactionEntity> = items.values.toList()
         override suspend fun getById(id: Long): TransactionEntity? = items[id]
         override suspend fun getByBatchId(batchId: String): List<TransactionEntity> =
@@ -455,4 +456,92 @@ class LedgerBalanceConsistencyTest {
         assertEquals(0, insertedDup)
         assertEquals(2L, h.merchantRuleDao.getAll().single().categoryId)
     }
+
+    @Test
+    fun undoDeleteRestoresManualExpenseAndTransferBalancesLosslessly() = runTest {
+        val h = createHarness(wechatBalanceCents = 100_000L, alipayBalanceCents = 50_000L)
+
+        // Manual expense: 1000 -> 880 -> delete -> 1000 -> undo -> 880
+        h.coordinator.saveTransaction(
+            existingId = null,
+            type = TransactionType.EXPENSE,
+            amountCents = 12_000L,
+            categoryId = 1L,
+            accountId = 1L,
+            targetAccountId = null,
+            note = "晚餐",
+            occurredAt = 1_700_000_000_000L
+        )
+        val expenseId = h.transactionDao.getAll().single().id
+        assertEquals(88_000L, h.accountDao.getById(1L)!!.balanceCents)
+
+        val expSnapshot = h.coordinator.deleteTransactionWithSnapshot(expenseId)!!
+        assertTrue(expSnapshot.affectedBalance)
+        assertEquals(100_000L, h.accountDao.getById(1L)!!.balanceCents)
+        assertTrue(h.transactionDao.getAll().isEmpty())
+
+        assertTrue(h.coordinator.restoreDeletedTransaction(expSnapshot))
+        assertEquals(88_000L, h.accountDao.getById(1L)!!.balanceCents)
+        assertEquals(1, h.transactionDao.getAll().size)
+        assertEquals("晚餐", h.transactionDao.getAll().single().note)
+
+        // Manual transfer: 880/500 -> 680/700 -> delete -> 880/500 -> undo -> 680/700
+        h.coordinator.saveTransaction(
+            existingId = null,
+            type = TransactionType.TRANSFER,
+            amountCents = 20_000L,
+            categoryId = null,
+            accountId = 1L,
+            targetAccountId = 2L,
+            note = "转给支付宝",
+            occurredAt = 1_700_000_100_000L
+        )
+        val transferId = h.transactionDao.getAll().first { it.type == TransactionType.TRANSFER.name }.id
+        assertEquals(68_000L, h.accountDao.getById(1L)!!.balanceCents)
+        assertEquals(70_000L, h.accountDao.getById(2L)!!.balanceCents)
+
+        val trSnapshot = h.coordinator.deleteTransactionWithSnapshot(transferId)!!
+        assertEquals(88_000L, h.accountDao.getById(1L)!!.balanceCents)
+        assertEquals(50_000L, h.accountDao.getById(2L)!!.balanceCents)
+
+        assertTrue(h.coordinator.restoreDeletedTransaction(trSnapshot))
+        assertEquals(68_000L, h.accountDao.getById(1L)!!.balanceCents)
+        assertEquals(70_000L, h.accountDao.getById(2L)!!.balanceCents)
+    }
+
+    @Test
+    fun undoDeleteHonorsRecordsOnlyImportBatchAndGuardsAgainstUndoneBatchOrDuplicateKey() = runTest {
+        // Records-only import: deleting and undoing must never touch real balance and must keep batchId + externalTxKey
+        val h = createHarness(wechatBalanceCents = 100_000L)
+        h.coordinator.importExternalBatch(
+            platform = ExternalBillPlatform.WECHAT,
+            fileName = "wx_undo.xlsx",
+            items = listOf(samplePreviewItem(amountCents = 10_000L, externalTxKey = "WECHAT:UNDO_1")),
+            updateAccountBalances = false
+        )
+        val imported = h.transactionDao.getAll().single()
+        val batchId = imported.importBatchId!!
+
+        val snap = h.coordinator.deleteTransactionWithSnapshot(imported.id)!!
+        assertFalse(snap.affectedBalance)
+        assertEquals(100_000L, h.accountDao.getById(1L)!!.balanceCents)
+
+        assertTrue(h.coordinator.restoreDeletedTransaction(snap))
+        assertEquals(100_000L, h.accountDao.getById(1L)!!.balanceCents)
+        val restored = h.transactionDao.getAll().single()
+        assertEquals(batchId, restored.importBatchId)
+        assertEquals("WECHAT:UNDO_1", restored.externalTxKey)
+
+        // Duplicate externalTxKey guard: restoring the same snapshot a second time must fail without touching balance
+        assertFalse(h.coordinator.restoreDeletedTransaction(snap))
+        assertEquals(1, h.transactionDao.getAll().size)
+
+        // Undone-batch guard: if user deletes a record and then undoes the entire batch, undo-delete must safely abort
+        val snap2 = h.coordinator.deleteTransactionWithSnapshot(restored.id)!!
+        h.coordinator.undoImportBatch(batchId)
+        assertFalse(h.coordinator.restoreDeletedTransaction(snap2))
+        assertTrue(h.transactionDao.getAll().isEmpty())
+        assertEquals(100_000L, h.accountDao.getById(1L)!!.balanceCents)
+    }
 }
+

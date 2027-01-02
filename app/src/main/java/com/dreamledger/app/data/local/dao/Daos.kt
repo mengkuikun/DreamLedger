@@ -81,6 +81,9 @@ interface TransactionDao {
     fun observeRecentForAccount(accountId: Long, limit: Int): Flow<List<TransactionEntity>>
 
     @Query("SELECT * FROM transactions ORDER BY occurredAt DESC, id DESC")
+    fun observeAll(): Flow<List<TransactionEntity>>
+
+    @Query("SELECT * FROM transactions ORDER BY occurredAt DESC, id DESC")
     suspend fun getAll(): List<TransactionEntity>
 
     @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
@@ -161,3 +164,39 @@ interface MerchantRuleDao {
     @Query("DELETE FROM merchant_rules")
     suspend fun deleteAll()
 }
+
+@Dao
+interface VoucherDao {
+    @Query(
+        "SELECT * FROM vouchers ORDER BY " +
+            "CASE WHEN status = 'ACTIVE' THEN 0 ELSE 1 END ASC, " +
+            "CASE WHEN expiresAt IS NULL THEN 1 ELSE 0 END ASC, " +
+            "expiresAt ASC, purchasedAt DESC, id DESC"
+    )
+    fun observeAll(): Flow<List<com.dreamledger.app.data.local.entity.VoucherEntity>>
+
+    @Query("SELECT * FROM vouchers ORDER BY id ASC")
+    suspend fun getAll(): List<com.dreamledger.app.data.local.entity.VoucherEntity>
+
+    @Query("SELECT * FROM vouchers WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): com.dreamledger.app.data.local.entity.VoucherEntity?
+
+    @Query("SELECT COUNT(*) FROM vouchers WHERE voucherAccountId = :accountId OR sourceAccountId = :accountId")
+    suspend fun countForAccount(accountId: Long): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: com.dreamledger.app.data.local.entity.VoucherEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(entities: List<com.dreamledger.app.data.local.entity.VoucherEntity>)
+
+    @Update
+    suspend fun update(entity: com.dreamledger.app.data.local.entity.VoucherEntity)
+
+    @Query("DELETE FROM vouchers WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM vouchers")
+    suspend fun deleteAll()
+}
+

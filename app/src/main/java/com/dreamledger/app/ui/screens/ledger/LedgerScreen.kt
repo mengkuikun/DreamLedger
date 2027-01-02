@@ -1,8 +1,16 @@
 package com.dreamledger.app.ui.screens.ledger
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,11 +23,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.InputTransformation
@@ -49,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.composables.icons.lucide.R as LucideR
+import com.dreamledger.app.R
 import com.dreamledger.app.domain.model.DailyTransactionGroup
 import com.dreamledger.app.domain.model.TransactionRecord
 import com.dreamledger.app.domain.model.TransactionType
@@ -130,264 +141,464 @@ fun LedgerScreen(
     val masked = LocalPrivacyMaskEnabled.current || state.privacyMaskEnabled
     val maskedMoney = "${state.currencySymbol}••••"
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(MiuixTheme.colorScheme.surface)
-            .statusBarsPadding()
     ) {
-        // KernelSU-style crisp top bar with animated Month picker capsule & search toggle
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.onboardingTarget(OnboardingTarget.LEDGER_PERIOD_BAR, onboardingRegistry)
-            ) {
-                Text(
-                    text = "夢账",
-                    color = MiuixTheme.colorScheme.onSurface,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                AnimatedPeriodPill(
-                    label = "${state.selectedYearMonth.year}年${state.selectedYearMonth.monthValue}月",
-                    sortKey = state.selectedYearMonth.year * 100 + state.selectedYearMonth.monthValue,
-                    onPrevious = viewModel::previousMonth,
-                    onNext = viewModel::nextMonth,
-                    onLabelClick = { showMonthPicker = true }
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(Capsule())
-                    .background(MiuixTheme.colorScheme.surfaceContainer)
-                    .clickable(onClick = viewModel::toggleSearch),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    painter = painterResource(
-                        if (state.isSearchActive) LucideR.drawable.lucide_ic_x
-                        else LucideR.drawable.lucide_ic_search
-                    ),
-                    contentDescription = "搜索账单",
-                    tint = MiuixTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-
-        state.feedbackMessage?.let { msg ->
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 8.dp)
-                    .clip(RoundedRectangle(14.dp))
-                    .background(dreamColors.accentBlue.copy(alpha = 0.14f))
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-            ) {
-                Text(
-                    text = msg,
-                    color = dreamColors.accentBlue,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-        }
-
-        AnimatedVisibility(visible = state.isSearchActive) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 10.dp)
-            ) {
-                TextField(
-                    state = searchState,
-                    label = "搜索备注、分类或账户...",
-                    useLabelAsPlaceholder = true,
-                    lineLimits = TextFieldLineLimits.SingleLine,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-
-        // Scrollable ledger content that flows cleanly underneath the floating Liquid Glass Dock
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .dreamScrollEndHaptic(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 4.dp,
-                bottom = bottomContentPadding
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .statusBarsPadding()
         ) {
-            item(key = "hero_card", contentType = "hero") {
-                val summary = state.summary
-                val statusText = when {
-                    summary.transactionCount == 0 -> "本月暂无记录"
-                    summary.netCents >= 0L -> "收支盈余 · 本月已记 ${summary.transactionCount} 笔"
-                    else -> "支出偏高 · 本月已记 ${summary.transactionCount} 笔"
-                }
-                val primaryReadout = if (masked) {
-                    maskedMoney
-                } else {
-                    MoneyFormatter.formatCents(
-                        cents = summary.netCents,
-                        currencySymbol = state.currencySymbol,
-                        showPositiveSign = summary.netCents > 0L
+            // KernelSU-style crisp top bar with animated Month picker capsule & search toggle
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.onboardingTarget(OnboardingTarget.LEDGER_PERIOD_BAR, onboardingRegistry)
+                ) {
+                    Text(
+                        text = "夢账",
+                        color = MiuixTheme.colorScheme.onSurface,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    AnimatedPeriodPill(
+                        label = "${state.selectedYearMonth.year}年${state.selectedYearMonth.monthValue}月",
+                        sortKey = state.selectedYearMonth.year * 100 + state.selectedYearMonth.monthValue,
+                        onPrevious = viewModel::previousMonth,
+                        onNext = viewModel::nextMonth,
+                        onLabelClick = { showMonthPicker = true }
                     )
                 }
 
-                HeroStatusCard(
-                    title = "${summary.year}年${summary.month}月结余",
-                    primaryValue = primaryReadout,
-                    statusLabel = statusText,
-                    iconRes = LucideR.drawable.lucide_ic_sparkles,
-                    onClick = { onOpenStats(TransactionType.EXPENSE) },
-                    trailingAction = {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .height(32.dp)
-                                    .clip(Capsule())
-                                    .background(MiuixTheme.colorScheme.surface.copy(alpha = 0.62f))
-                                    .clickable { showBudgetDialog = true }
-                                    .padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    painter = painterResource(LucideR.drawable.lucide_ic_target),
-                                    contentDescription = "设置月度预算",
-                                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    modifier = Modifier.size(13.dp)
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(Capsule())
+                        .background(MiuixTheme.colorScheme.surfaceContainer)
+                        .clickable(onClick = viewModel::toggleSearch),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(
+                            if (state.isSearchActive) LucideR.drawable.lucide_ic_x
+                            else LucideR.drawable.lucide_ic_search
+                        ),
+                        contentDescription = "搜索账单",
+                        tint = MiuixTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            state.feedbackMessage?.let { msg ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 8.dp)
+                        .clip(RoundedRectangle(14.dp))
+                        .background(dreamColors.accentBlue.copy(alpha = 0.14f))
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = msg,
+                        color = dreamColors.accentBlue,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = state.isSearchActive) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TextField(
+                        state = searchState,
+                        label = "搜索备注、分类或账户...",
+                        useLabelAsPlaceholder = true,
+                        lineLimits = TextFieldLineLimits.SingleLine,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(LedgerSearchRange.entries, key = { it.name }) { range ->
+                            LedgerFilterChip(
+                                label = range.label,
+                                selected = state.searchRange == range,
+                                onClick = { viewModel.setSearchRange(range) }
+                            )
+                        }
+                    }
+
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(LedgerSearchTypeFilter.entries, key = { it.name }) { filter ->
+                            LedgerFilterChip(
+                                label = filter.label,
+                                selected = state.searchTypeFilter == filter,
+                                onClick = { viewModel.setSearchTypeFilter(filter) }
+                            )
+                        }
+                    }
+
+                    state.searchMatchSummary?.let { match ->
+                        val parts = buildList {
+                            add("命中 ${match.count} 笔")
+                            if (match.expenseCents > 0L) {
+                                add(
+                                    "支出 ${
+                                        PrivacyMoneyFormatter.formatCents(
+                                            cents = match.expenseCents,
+                                            currencySymbol = state.currencySymbol,
+                                            masked = masked
+                                        )
+                                    }"
                                 )
+                            }
+                            if (match.incomeCents > 0L) {
+                                add(
+                                    "收入 ${
+                                        PrivacyMoneyFormatter.formatCents(
+                                            cents = match.incomeCents,
+                                            currencySymbol = state.currencySymbol,
+                                            masked = masked
+                                        )
+                                    }"
+                                )
+                            }
+                            if (match.transferCents > 0L) {
+                                add(
+                                    "转账 ${
+                                        PrivacyMoneyFormatter.formatCents(
+                                            cents = match.transferCents,
+                                            currencySymbol = state.currencySymbol,
+                                            masked = masked
+                                        )
+                                    }"
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedRectangle(12.dp))
+                                .background(MiuixTheme.colorScheme.surfaceContainer)
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = parts.joinToString(" · "),
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                fontSize = 12.sp,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Scrollable ledger content that flows cleanly underneath the floating Liquid Glass Dock
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .dreamScrollEndHaptic(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 4.dp,
+                    bottom = bottomContentPadding
+                ),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item(key = "hero_card", contentType = "hero") {
+                    val summary = state.summary
+                    val statusText = when {
+                        summary.transactionCount == 0 -> "本月暂无记录"
+                        summary.netCents >= 0L -> "收支盈余 · 本月已记 ${summary.transactionCount} 笔"
+                        else -> "支出偏高 · 本月已记 ${summary.transactionCount} 笔"
+                    }
+                    val primaryReadout = if (masked) {
+                        maskedMoney
+                    } else {
+                        MoneyFormatter.formatCents(
+                            cents = summary.netCents,
+                            currencySymbol = state.currencySymbol,
+                            showPositiveSign = summary.netCents > 0L
+                        )
+                    }
+
+                    HeroStatusCard(
+                        title = "${summary.year}年${summary.month}月结余",
+                        primaryValue = primaryReadout,
+                        statusLabel = statusText,
+                        iconRes = LucideR.drawable.lucide_ic_sparkles,
+                        onClick = { onOpenStats(TransactionType.EXPENSE) },
+                        trailingAction = {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .height(32.dp)
+                                        .clip(Capsule())
+                                        .background(MiuixTheme.colorScheme.surface.copy(alpha = 0.62f))
+                                        .clickable { showBudgetDialog = true }
+                                        .padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        painter = painterResource(LucideR.drawable.lucide_ic_target),
+                                        contentDescription = "设置月度预算",
+                                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = if (state.monthlyBudgetCents > 0L) "改预算" else "设预算",
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(Capsule())
+                                        .background(MiuixTheme.colorScheme.surface.copy(alpha = 0.62f))
+                                        .clickable(onClick = viewModel::togglePrivacyMask),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        painter = painterResource(
+                                            if (masked) LucideR.drawable.lucide_ic_eye_off
+                                            else LucideR.drawable.lucide_ic_eye
+                                        ),
+                                        contentDescription = if (masked) "显示金额" else "隐藏金额",
+                                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                        },
+                        footerContent = state.budgetProgress?.let { progress ->
+                            {
+                                MonthlyBudgetHeroFooter(
+                                    budget = progress,
+                                    currencySymbol = state.currencySymbol,
+                                    privacyMaskEnabled = masked
+                                )
+                            }
+                        }
+                    )
+                }
+
+                item(key = "metric_pair", contentType = "metrics") {
+                    MetricPairCards(
+                        leftTitle = "本月支出",
+                        leftValue = if (masked) {
+                            maskedMoney
+                        } else {
+                            MoneyFormatter.formatCents(
+                                cents = state.summary.expenseCents,
+                                currencySymbol = state.currencySymbol
+                            )
+                        },
+                        leftAccent = dreamColors.expense,
+                        leftIconRes = LucideR.drawable.lucide_ic_receipt_text,
+                        rightTitle = "本月收入",
+                        rightValue = if (masked) {
+                            maskedMoney
+                        } else {
+                            MoneyFormatter.formatCents(
+                                cents = state.summary.incomeCents,
+                                currencySymbol = state.currencySymbol
+                            )
+                        },
+                        rightAccent = dreamColors.income,
+                        rightIconRes = LucideR.drawable.lucide_ic_trending_up,
+                        onLeftClick = { onOpenStats(TransactionType.EXPENSE) },
+                        onRightClick = { onOpenStats(TransactionType.INCOME) }
+                    )
+                }
+
+                if (state.dailyGroups.isEmpty() && !state.isLoading) {
+                    item(key = "empty_ledger", contentType = "empty") {
+                        DreamSectionCard(insideMargin = PaddingValues(vertical = 36.dp, horizontal = 20.dp)) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                CategoryIconBadge(
+                                    iconRes = LucideR.drawable.lucide_ic_receipt_text,
+                                    accentColor = dreamColors.accentBlue,
+                                    size = 52.dp,
+                                    iconSize = 24.dp,
+                                    cornerRadius = 16.dp
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
                                 Text(
-                                    text = if (state.monthlyBudgetCents > 0L) "改预算" else "设预算",
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    fontSize = 11.sp,
+                                    text = if (state.searchMatchSummary != null) "未找到符合条件的账单" else "本月还没有流水记录",
+                                    color = MiuixTheme.colorScheme.onSurface,
+                                    fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(Capsule())
-                                    .background(MiuixTheme.colorScheme.surface.copy(alpha = 0.62f))
-                                    .clickable(onClick = viewModel::togglePrivacyMask),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    painter = painterResource(
-                                        if (masked) LucideR.drawable.lucide_ic_eye_off
-                                        else LucideR.drawable.lucide_ic_eye
-                                    ),
-                                    contentDescription = if (masked) "显示金额" else "隐藏金额",
-                                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    modifier = Modifier.size(15.dp)
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = if (state.searchMatchSummary != null) {
+                                        "可尝试切换时间范围（如「近3个月」或「全部」）或更换关键词"
+                                    } else {
+                                        "单击右下角「+」记一笔，长按可用口语一句话批量记账"
+                                    },
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    fontSize = 13.sp
                                 )
                             }
                         }
-                    },
-                    footerContent = state.budgetProgress?.let { progress ->
-                        {
-                            MonthlyBudgetHeroFooter(
-                                budget = progress,
-                                currencySymbol = state.currencySymbol,
-                                privacyMaskEnabled = masked
-                            )
-                        }
                     }
-                )
-            }
-
-            item(key = "metric_pair", contentType = "metrics") {
-                MetricPairCards(
-                    leftTitle = "本月支出",
-                    leftValue = if (masked) {
-                        maskedMoney
-                    } else {
-                        MoneyFormatter.formatCents(
-                            cents = state.summary.expenseCents,
-                            currencySymbol = state.currencySymbol
+                } else {
+                    items(
+                        items = state.dailyGroups,
+                        key = { it.dayKey },
+                        contentType = { "day_group" }
+                    ) { group ->
+                        DailyTransactionCard(
+                            group = group,
+                            currencySymbol = state.currencySymbol,
+                            privacyMaskEnabled = masked,
+                            onRecordClick = onEditTransaction,
+                            onRecordLongClick = { rec -> quickActionRecord = rec }
                         )
-                    },
-                    leftAccent = dreamColors.expense,
-                    leftIconRes = LucideR.drawable.lucide_ic_receipt_text,
-                    rightTitle = "本月收入",
-                    rightValue = if (masked) {
-                        maskedMoney
-                    } else {
-                        MoneyFormatter.formatCents(
-                            cents = state.summary.incomeCents,
-                            currencySymbol = state.currencySymbol
-                        )
-                    },
-                    rightAccent = dreamColors.income,
-                    rightIconRes = LucideR.drawable.lucide_ic_trending_up,
-                    onLeftClick = { onOpenStats(TransactionType.EXPENSE) },
-                    onRightClick = { onOpenStats(TransactionType.INCOME) }
-                )
-            }
-
-            if (state.dailyGroups.isEmpty() && !state.isLoading) {
-                item(key = "empty_ledger", contentType = "empty") {
-                    DreamSectionCard(insideMargin = PaddingValues(vertical = 36.dp, horizontal = 20.dp)) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            CategoryIconBadge(
-                                iconRes = LucideR.drawable.lucide_ic_receipt_text,
-                                accentColor = dreamColors.accentBlue,
-                                size = 52.dp,
-                                iconSize = 24.dp,
-                                cornerRadius = 16.dp
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = if (state.searchQuery.isNotBlank()) "未找到匹配的账单" else "本月还没有流水记录",
-                                color = MiuixTheme.colorScheme.onSurface,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "单击右下角「+」记一笔，长按可用口语一句话批量记账",
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                fontSize = 13.sp
-                            )
-                        }
                     }
                 }
-            } else {
-                items(
-                    items = state.dailyGroups,
-                    key = { it.dayKey },
-                    contentType = { "day_group" }
-                ) { group ->
-                    DailyTransactionCard(
-                        group = group,
-                        currencySymbol = state.currencySymbol,
-                        privacyMaskEnabled = masked,
-                        onRecordClick = onEditTransaction,
-                        onRecordLongClick = { rec -> quickActionRecord = rec }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = state.undoDeleteBanner != null,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = 92.dp)
+        ) {
+            state.undoDeleteBanner?.let { banner ->
+                val progress = remember(banner.token) { Animatable(1f) }
+                LaunchedEffect(banner.token) {
+                    progress.snapTo(1f)
+                    progress.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(
+                            durationMillis = banner.durationMs.toInt().coerceAtLeast(100),
+                            easing = LinearEasing
+                        )
                     )
+                }
+                val remainingSeconds = kotlin.math.ceil(
+                    progress.value * banner.durationMs / 1000.0
+                ).toInt().coerceAtLeast(1)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedRectangle(18.dp))
+                        .background(MiuixTheme.colorScheme.surfaceContainer)
+                        .border(
+                            width = 1.dp,
+                            color = MiuixTheme.colorScheme.dividerLine,
+                            shape = RoundedRectangle(18.dp)
+                        )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_pref_undo),
+                            contentDescription = null,
+                            tint = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = banner.message,
+                            color = MiuixTheme.colorScheme.onSurface,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(Capsule())
+                                .background(MiuixTheme.colorScheme.primary)
+                                .clickable(onClick = viewModel::undoLastDelete)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "撤销 ${remainingSeconds}s",
+                                color = MiuixTheme.colorScheme.onPrimary,
+                                style = TextStyle(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                maxLines = 1
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(Capsule())
+                                .clickable(onClick = viewModel::dismissUndoDelete),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                painter = painterResource(LucideR.drawable.lucide_ic_x),
+                                contentDescription = "关闭撤销提示",
+                                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.14f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progress.value.coerceIn(0f, 1f))
+                                .height(3.dp)
+                                .background(MiuixTheme.colorScheme.primary)
+                        )
+                    }
                 }
             }
         }
@@ -749,3 +960,34 @@ private fun TransactionRow(
         )
     }
 }
+
+@Composable
+private fun LedgerFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(Capsule())
+            .background(
+                if (selected) MiuixTheme.colorScheme.primary
+                else MiuixTheme.colorScheme.surfaceContainer
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (selected) {
+                MiuixTheme.colorScheme.onPrimary
+            } else {
+                MiuixTheme.colorScheme.onSurfaceVariantSummary
+            },
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+        )
+    }
+}
+

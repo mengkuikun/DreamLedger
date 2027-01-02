@@ -83,6 +83,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 private val dateLabelFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("M月d日")
+private val crossYearDateLabelFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy年M月d日")
 
 @Composable
 fun RecordEditorSheet(
@@ -543,10 +544,11 @@ private fun QuickDateChip(
     val selectedDate = Instant.ofEpochMilli(occurredAt).atZone(zone).toLocalDate()
     var showCalendar by remember { mutableStateOf(false) }
 
-    val label = when (selectedDate) {
-        today -> "今天"
-        today.minusDays(1) -> "昨天"
-        today.minusDays(2) -> "前天"
+    val label = when {
+        selectedDate == today -> "今天"
+        selectedDate == today.minusDays(1) -> "昨天"
+        selectedDate == today.minusDays(2) -> "前天"
+        selectedDate.year != today.year -> selectedDate.format(crossYearDateLabelFormatter)
         else -> selectedDate.format(dateLabelFormatter)
     }
 

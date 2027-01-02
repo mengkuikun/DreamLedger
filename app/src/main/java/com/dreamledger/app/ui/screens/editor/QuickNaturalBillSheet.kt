@@ -67,6 +67,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 private val previewDateTimeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("M月d日 HH:mm")
+private val previewCrossYearDateTimeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy年M月d日 HH:mm")
 
 /**
  * Long-press '+' Natural-Language Spoken Bookkeeping Sheet inspired by AstrBot-BlogWriter.
@@ -112,10 +113,26 @@ fun QuickNaturalBillSheet(
     val exampleChips = remember {
         listOf(
             "中午微信牛肉面28.5",
+            "农行囤咖啡3次卡99",
             "昨天 午餐32，拿铁18，打车15",
             "发了1.2万工资到招行",
             "招行转微信500"
         )
+    }
+
+    val voucherBillsCount = activeBills.count { it.saveAsVoucher && it.type == TransactionType.EXPENSE }
+    val normalBillsCount = activeBills.size - voucherBillsCount
+    val submitButtonText = when {
+        voucherBillsCount > 0 && normalBillsCount > 0 ->
+            "入账 ${normalBillsCount} 笔 + 囤券 ${voucherBillsCount} 张"
+        voucherBillsCount > 1 ->
+            "囤入卡券（${voucherBillsCount} 张）"
+        voucherBillsCount == 1 ->
+            "囤入卡券"
+        activeBills.size > 1 ->
+            "一键入账（${activeBills.size} 笔）"
+        else ->
+            "确认入账"
     }
 
     OverlayBottomSheet(
@@ -141,7 +158,7 @@ fun QuickNaturalBillSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "直接输入日常口语，支持一句话连续记多笔，自动识别时间、金额、分类与账户。",
+                    text = "直接输入日常口语，支持连续记多笔、优惠立减与囤团购券，点击「转囤券」可随时切换。",
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     fontSize = 12.sp
                 )
@@ -171,7 +188,7 @@ fun QuickNaturalBillSheet(
 
                 TextField(
                     state = inputState,
-                    label = "试试说：昨天中午微信吃面28，下午咖啡18.5",
+                    label = "试试说：午饭微信28，农行囤咖啡3次卡99",
                     useLabelAsPlaceholder = true,
                     inputTransformation = InputTransformation.maxLengthTrim(300),
                     lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 2, maxHeightInLines = 4),
@@ -186,24 +203,43 @@ fun QuickNaturalBillSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "已识别 ${activeBills.size} 笔账单（点击单笔可微调）",
+                            text = "已识别 ${activeBills.size} 项（点击单笔可微调）",
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
-                        val totalExpense = activeBills
-                            .filter { it.type == TransactionType.EXPENSE }
+                        val totalNormalExpense = activeBills
+                            .filter { it.type == TransactionType.EXPENSE && !it.saveAsVoucher }
                             .sumOf { it.amountCents }
-                        if (totalExpense > 0L) {
-                            Text(
-                                text = "支出小计 ${MoneyFormatter.formatCents(totalExpense, editorState.currencySymbol)}",
-                                color = dreamColors.expense,
-                                style = TextStyle(
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFeatureSettings = "tnum"
+                        val totalVoucherCents = activeBills
+                            .filter { it.type == TransactionType.EXPENSE && it.saveAsVoucher }
+                            .sumOf { it.amountCents }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (totalNormalExpense > 0L) {
+                                Text(
+                                    text = "支出 ${MoneyFormatter.formatCents(totalNormalExpense, editorState.currencySymbol)}",
+                                    color = dreamColors.expense,
+                                    style = TextStyle(
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum"
+                                    )
                                 )
-                            )
+                            }
+                            if (totalVoucherCents > 0L) {
+                                Text(
+                                    text = "囤券 ${MoneyFormatter.formatCents(totalVoucherCents, editorState.currencySymbol)}",
+                                    color = Color(0xFFD97706),
+                                    style = TextStyle(
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum"
+                                    )
+                                )
+                            }
                         }
                     }
 
@@ -224,11 +260,27 @@ fun QuickNaturalBillSheet(
                         }
                     }
 
+                    batchState.errorMessage?.let { errMsg ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedRectangle(12.dp))
+                                .background(dreamColors.expenseContainer)
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = errMsg,
+                                color = dreamColors.expense,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
-                            .heightIn(max = 220.dp)
+                            .heightIn(max = 232.dp)
                             .clip(RoundedRectangle(16.dp))
                             .background(MiuixTheme.colorScheme.surface)
                             .dreamScrollEndHaptic()
@@ -238,6 +290,10 @@ fun QuickNaturalBillSheet(
                                 bill = bill,
                                 currencySymbol = editorState.currencySymbol,
                                 onEdit = { onEditParsedItem(bill) },
+                                onToggleVoucher = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.toggleNaturalBatchItemVoucher(bill.id)
+                                },
                                 onRemove = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     viewModel.removeNaturalBatchItem(bill.id)
@@ -290,7 +346,7 @@ fun QuickNaturalBillSheet(
                         .heightIn(min = 46.dp)
                 )
                 TextButton(
-                    text = if (activeBills.size > 1) "一键入账（${activeBills.size} 笔）" else "确认入账",
+                    text = submitButtonText,
                     enabled = activeBills.isNotEmpty(),
                     colors = ButtonDefaults.textButtonColorsPrimary(),
                     onClick = {
@@ -314,29 +370,50 @@ private fun ParsedBillPreviewRow(
     bill: ParsedNaturalBill,
     currencySymbol: String,
     onEdit: () -> Unit,
+    onToggleVoucher: () -> Unit,
     onRemove: () -> Unit
 ) {
     val dreamColors = LocalDreamColors.current
-    val dateTimeStr = Instant.ofEpochMilli(bill.occurredAt)
-        .atZone(ZoneId.systemDefault())
-        .format(previewDateTimeFmt)
+    val currentYear = java.time.LocalDate.now().year
+    val zoned = Instant.ofEpochMilli(bill.occurredAt).atZone(ZoneId.systemDefault())
+    val dateTimeStr = zoned.format(
+        if (zoned.year != currentYear) previewCrossYearDateTimeFmt else previewDateTimeFmt
+    )
+    val isVoucher = bill.saveAsVoucher && bill.type == TransactionType.EXPENSE
 
-    val iconRes = if (bill.type == TransactionType.TRANSFER) {
-        LucideR.drawable.lucide_ic_arrow_left_right
-    } else {
-        CategoryIconRegistry.resolve(bill.categoryIconKey)
+    val iconRes = when {
+        isVoucher -> LucideR.drawable.lucide_ic_ticket
+        bill.type == TransactionType.TRANSFER -> LucideR.drawable.lucide_ic_arrow_left_right
+        else -> CategoryIconRegistry.resolve(bill.categoryIconKey)
+    }
+    val badgeAccent = if (isVoucher) Color(0xFFF59E0B) else Color(bill.categoryColorArgb)
+
+    val (amountText, amountColor) = when {
+        isVoucher -> MoneyFormatter.formatCents(bill.amountCents, currencySymbol) to Color(0xFFD97706)
+        bill.type == TransactionType.EXPENSE -> "-${MoneyFormatter.formatCents(bill.amountCents, currencySymbol)}" to MiuixTheme.colorScheme.onSurface
+        bill.type == TransactionType.INCOME -> "+${MoneyFormatter.formatCents(bill.amountCents, currencySymbol)}" to dreamColors.income
+        else -> MoneyFormatter.formatCents(bill.amountCents, currencySymbol) to dreamColors.transfer
     }
 
-    val (amountText, amountColor) = when (bill.type) {
-        TransactionType.EXPENSE -> "-${MoneyFormatter.formatCents(bill.amountCents, currencySymbol)}" to MiuixTheme.colorScheme.onSurface
-        TransactionType.INCOME -> "+${MoneyFormatter.formatCents(bill.amountCents, currencySymbol)}" to dreamColors.income
-        TransactionType.TRANSFER -> MoneyFormatter.formatCents(bill.amountCents, currencySymbol) to dreamColors.transfer
+    val accountDesc = when {
+        isVoucher -> {
+            val countSuffix = if (bill.voucherCount > 1) " · ${bill.voucherCount}次" else ""
+            "${bill.accountName} → 团购卡券$countSuffix"
+        }
+        bill.type == TransactionType.TRANSFER ->
+            "${bill.accountName} → ${bill.targetAccountName ?: "目标账户"}"
+        else -> bill.accountName
     }
 
-    val accountDesc = if (bill.type == TransactionType.TRANSFER) {
-        "${bill.accountName} → ${bill.targetAccountName ?: "目标账户"}"
+    val primaryTitle = if (isVoucher) {
+        bill.note.ifBlank { "${bill.categoryName}团购券" }
     } else {
-        bill.accountName
+        bill.categoryName
+    }
+    val secondaryTitle = if (isVoucher) {
+        bill.categoryName
+    } else {
+        bill.note.takeIf { it.isNotBlank() && it != bill.categoryName }
     }
 
     Row(
@@ -348,7 +425,7 @@ private fun ParsedBillPreviewRow(
     ) {
         CategoryIconBadge(
             iconRes = iconRes,
-            accentColor = Color(bill.categoryColorArgb),
+            accentColor = badgeAccent,
             size = 38.dp,
             iconSize = 18.dp
         )
@@ -359,15 +436,16 @@ private fun ParsedBillPreviewRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = bill.categoryName,
+                    text = primaryTitle,
                     color = MiuixTheme.colorScheme.onSurface,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                if (bill.note.isNotBlank() && bill.note != bill.categoryName) {
+                if (!secondaryTitle.isNullOrBlank()) {
                     Text(
-                        text = bill.note,
+                        text = secondaryTitle,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         fontSize = 12.sp,
                         maxLines = 1,
@@ -396,15 +474,46 @@ private fun ParsedBillPreviewRow(
             }
         }
         Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = amountText,
-            color = amountColor,
-            style = TextStyle(
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                fontFeatureSettings = "tnum"
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = amountText,
+                color = amountColor,
+                style = TextStyle(
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum"
+                )
             )
-        )
+            if (bill.type == TransactionType.EXPENSE) {
+                Box(
+                    modifier = Modifier
+                        .clip(Capsule())
+                        .background(
+                            if (isVoucher) {
+                                Color(0xFFF59E0B).copy(alpha = 0.16f)
+                            } else {
+                                MiuixTheme.colorScheme.surfaceContainer
+                            }
+                        )
+                        .clickable(onClick = onToggleVoucher)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = if (isVoucher) "囤入卡券" else "转囤券",
+                        color = if (isVoucher) {
+                            Color(0xFFD97706)
+                        } else {
+                            MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        },
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
         Spacer(modifier = Modifier.width(6.dp))
         Box(
             modifier = Modifier

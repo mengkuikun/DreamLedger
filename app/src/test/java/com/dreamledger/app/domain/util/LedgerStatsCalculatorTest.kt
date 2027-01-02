@@ -225,4 +225,59 @@ class LedgerStatsCalculatorTest {
         )
         assertEquals(1_000L, leapFeb.averageCents)
     }
+
+    @Test
+    fun computesLastMonthsRangeAcrossYearBoundaryAndFormatsCrossYearDays() {
+        val (start, end) = LedgerStatsCalculator.lastMonthsRangeMillis(
+            monthCount = 3,
+            anchorMonth = java.time.YearMonth.of(2026, 1),
+            zoneId = zone
+        )
+        val expectedStart = LocalDate.of(2025, 11, 1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val expectedEnd = LocalDate.of(2026, 2, 1).atStartOfDay(zone).toInstant().toEpochMilli()
+        assertEquals(expectedStart, start)
+        assertEquals(expectedEnd, end)
+
+        val prevYearTs = LocalDate.of(2025, 12, 20).atTime(LocalTime.of(12, 0)).atZone(zone).toInstant().toEpochMilli()
+        val currYearTs = LocalDate.of(2026, 1, 5).atTime(LocalTime.of(12, 0)).atZone(zone).toInstant().toEpochMilli()
+        val groups = LedgerStatsCalculator.groupByDay(
+            records = listOf(
+                TransactionRecord(1L, TransactionType.EXPENSE, 1500L, food, account, null, "今年午餐", currYearTs, 0L),
+                TransactionRecord(2L, TransactionType.EXPENSE, 2500L, food, account, null, "去年聚餐", prevYearTs, 0L)
+            ),
+            zoneId = zone,
+            referenceYear = 2026
+        )
+        assertEquals(2, groups.size)
+        assertEquals("1月5日", groups[0].displayDate)
+        assertEquals("2025年12月20日", groups[1].displayDate)
+    }
+
+    @Test
+    fun detectsExtremeOutliersAndRoundTripsCompressedTrendScale() {
+        val spikeyPoints = listOf(
+            com.dreamledger.app.domain.model.TrendPoint(1, "1日", 2_000L),
+            com.dreamledger.app.domain.model.TrendPoint(2, "2日", 3_197L),
+            com.dreamledger.app.domain.model.TrendPoint(3, "3日", 5_000L),
+            com.dreamledger.app.domain.model.TrendPoint(4, "4日", 510_000L)
+        )
+        org.junit.Assert.assertTrue(TrendChartScaleHelper.hasExtremeOutlier(spikeyPoints))
+
+        val smoothPoints = listOf(
+            com.dreamledger.app.domain.model.TrendPoint(1, "1日", 3_000L),
+            com.dreamledger.app.domain.model.TrendPoint(2, "2日", 4_500L),
+            com.dreamledger.app.domain.model.TrendPoint(3, "3日", 6_000L)
+        )
+        org.junit.Assert.assertFalse(TrendChartScaleHelper.hasExtremeOutlier(smoothPoints))
+
+        // Log compression lifts ¥32 from 0.6% height up to >20% of ¥5,100 peak height while staying strictly invertible
+        val lowY = TrendChartScaleHelper.toChartValue(3_200L, compressed = true)
+        val highY = TrendChartScaleHelper.toChartValue(510_000L, compressed = true)
+        org.junit.Assert.assertTrue("Expected compressed ¥32 ratio > 0.20, got ${lowY / highY}", lowY / highY > 0.20)
+        assertEquals(0L, TrendChartScaleHelper.fromChartValueToCents(0.0, compressed = true))
+        assertEquals(3_200L, TrendChartScaleHelper.fromChartValueToCents(lowY, compressed = true))
+        assertEquals(510_000L, TrendChartScaleHelper.fromChartValueToCents(highY, compressed = true))
+    }
 }
+
+

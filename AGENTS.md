@@ -1,6 +1,6 @@
 # 夢账（DreamLedger）AGENTS.md
 
-原生 Android 个人记账 App（Kotlin + Jetpack Compose + Miuix 0.9.4 + Kyant0 Liquid Glass 2.0.2 + Room 2.8.5 v3 + Hilt + Vico 3 + OkHttp 5），核心目标是 **120Hz/144Hz 满帧流畅** 与 **零差错个人账务**。
+原生 Android 个人记账 App（Kotlin + Jetpack Compose + Miuix 0.9.4 + Kyant0 Liquid Glass 2.0.2 + Room 2.8.5 v4 + Hilt + Vico 3 + OkHttp 5），核心目标是 **120Hz/144Hz 满帧流畅** 与 **零差错个人账务**。
 
 ---
 
@@ -31,7 +31,7 @@
 
 - **APK 输出**：`app/build/outputs/apk/debug/app-debug.apk`、`app/build/outputs/apk/release/app-release.apk`
 - **Release 正式签名**：本地通过环境变量 `SIGNING_KEYSTORE_PATH`、`SIGNING_KEYSTORE_PASSWORD`、`SIGNING_KEY_ALIAS`、`SIGNING_KEY_PASSWORD` 启用；GitHub Actions 自动读取 `KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`（同时兼容 `SIGNING_*` 前缀）并输出签名证书 SHA-256 指纹；未配置时自动回退 `debug` 签名，密钥严禁入库。
-- **Room Schema 导出**：`app/schemas/com.dreamledger.app.data.local.DreamDatabase/{1,2,3}.json`（每次新增 `Migration` 必须与导出的最新 JSON 逐字段核对）
+- **Room Schema 导出**：`app/schemas/com.dreamledger.app.data.local.DreamDatabase/{1,2,3,4}.json`（每次新增 `Migration` 必须与导出的最新 JSON 逐字段核对）
 
 ---
 
@@ -41,10 +41,10 @@
 | --- | --- | --- |
 | 应用入口与外壳 | `MainActivity.kt`, `ui/DreamAppShell.kt`, `ui/theme/DreamTheme.kt` | 单一 `MiuixTheme`、双通道触感、`layerBackdrop`、设置二级页、聚光灯引导、DeepLink |
 | 液态玻璃底栏与引导 | `ui/components/glass/`, `ui/components/onboarding/` | 4-Tab 折射胶囊 + `+` 按钮、对称果冻物理、零开销聚光灯新手引导 |
-| 四大主页面与卡包 | `ui/screens/{ledger,stats,assets,settings}/` | 账单（含预算/长按菜单）、Vico 3 统计、资产实体卡包（Wallet Deck）、设置及二级页 |
-| 记账与口语解析 | `ui/screens/editor/`, `domain/util/{NaturalLanguageBillParser,MonthlyBudgetCalculator}.kt` | 手动编辑器、长按 `+` 口语批量记账、计算器与月度预算精算 |
-| 数据与持久化 | `data/local/{DreamDatabase,DatabaseSeeder}.kt`, `data/local/{entity,dao}/`, `data/repository/LedgerRepository.kt` | Room v3（`MIGRATION_1_2`, `MIGRATION_2_3`）、事务原子余额同步 |
-| 账单导入与云备份 | `data/importer/ExternalBillImporter.kt`, `data/backup/{WebDavClient,WebDavBackupRepository,BackupManager}.kt` | 微信 `.xlsx`/`.csv` & 支付宝 `.csv` 零依赖解析、OkHttp WebDAV、AES-GCM 加密 |
+| 四大主页面与卡包 | `ui/screens/{ledger,stats,assets,settings}/` | 账单（跨月搜索/4秒撤销/预算）、Vico 3 统计（缩放/浮标/分类明细）、资产卡包与团购卡券夹、设置二级页 |
+| 记账与口语解析 | `ui/screens/editor/`, `domain/util/{NaturalLanguageBillParser,MonthlyBudgetCalculator}.kt` | 手动编辑器、长按 `+` 口语批量记账（含囤券/优惠标签/跨年日期）、计算器与月度预算精算 |
+| 数据与持久化 | `data/local/{DreamDatabase,DatabaseSeeder}.kt`, `data/local/{entity,dao}/`, `data/repository/{LedgerRepository,VoucherRepository}.kt` | Room v4（`MIGRATION_1_2`, `MIGRATION_2_3`, `MIGRATION_3_4`）、事务原子余额同步与卡券核销协调器 |
+| 账单导入与云备份 | `data/importer/ExternalBillImporter.kt`, `data/backup/{WebDavClient,WebDavBackupRepository,BackupManager}.kt` | 微信 `.xlsx`/`.csv` & 支付宝 `.csv` 零依赖解析、OkHttp WebDAV、AES-GCM 加密与 Schema v2/v3 智能兼容备份 |
 | 诊断、安全与 CI | `core/logging/DreamLogger.kt`, `core/security/KeystoreCrypto.kt`, `.github/workflows/android-ci-release.yml` | 环形脱敏日志、Keystore 加密、CI 单测与 `v*` 标签自动发布挂包 |
 
 ---

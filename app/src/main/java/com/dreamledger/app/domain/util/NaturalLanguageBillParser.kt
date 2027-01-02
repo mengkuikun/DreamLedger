@@ -29,7 +29,9 @@ data class ParsedNaturalBill(
     val note: String,
     val occurredAt: Long,
     val rawSegment: String,
-    val accountWarning: String? = null
+    val accountWarning: String? = null,
+    val saveAsVoucher: Boolean = false,
+    val voucherCount: Int = 1
 )
 
 @Immutable
@@ -51,6 +53,9 @@ object NaturalLanguageBillParser {
     private const val MAX_CENTS = 999_999_999_99L
 
     private val FULL_DATE_RE = Regex("""(\d{4})[年.\-/](\d{1,2})[月.\-/](\d{1,2})[日号]?""")
+    private val SHORT_YEAR_CN_DATE_RE = Regex("""(?<!\d)(\d{2})年(\d{1,2})月(\d{1,2})[日号]?""")
+    private val SHORT_YEAR_SEP_DATE_RE = Regex("""(?<!\d)(\d{2})[.\-/](\d{1,2})[.\-/](\d{1,2})(?!\d)""")
+    private val REL_YEAR_DATE_RE = Regex("""(前年|去年|今年|明年)\s*(\d{1,2})月(\d{1,2})[日号]?""")
     private val MONTH_DAY_RE = Regex("""(\d{1,2})月(\d{1,2})[日号]?""")
     private val HEAD_DOT_DATE_RE = Regex("""^\s*(\d{1,2})[.\-/](\d{1,2})(?:\s+|$)""")
     private val DAY_ONLY_DATE_RE = Regex("""(?<![0-9A-Za-z.月])(\d{1,2})[日号](?!\d|[线楼门室座电车口厅栋排电池])""")
@@ -93,8 +98,21 @@ object NaturalLanguageBillParser {
 
     // General semantic clause classifiers for discounts, actual-paid overrides, and summary totals
     private val DISCOUNT_CLAUSE_RE = Regex(
-        """(?:优惠|立减|满减|减免|抵扣|券减|用券减|领券减|红包抵扣|折扣减|减了|少了|省了|优惠券|代金券|折扣券)"""
+        """(?:碰一下立减|碰一碰立减|碰一下优惠|碰一碰优惠|碰一下减|碰一碰减|立减金|刷卡金|支付立减|随机立减|随机减|首单立减|百亿补贴|国家补贴|政府补贴|国补|消费券|神券|满减|立减|优惠|减免|抵扣|券减|用券减|领券减|红包抵扣|积分抵扣|淘金币抵扣|京豆抵扣|折扣减|会员折扣|减了|少了|省了|优惠券|代金券|折扣券)"""
     )
+    private val DISCOUNT_NON_STANDALONE_VERB_RE = Regex(
+        """(?:买了|吃了|喝了|打车|花了|支出|消费|转账|发了|收到|返现|报销|退款|囤|放进?团购?卡券|存入?团购?卡券|进卡券|入卡券|待核销|次卡|团购券)"""
+    )
+    private val VOUCHER_HOARD_INTENT_RE = Regex(
+        """(?:囤券|囤了一?张|囤了张|囤了|囤一张|囤个|囤的|囤(?=\d|[一二两三四五六七八九十]|[\u4e00-\u9fa5]{1,8}(?:券|卡))|放进?(?:团购)?卡券|存入?(?:团购)?卡券|进(?:团购)?卡券|入(?:团购)?卡券|记到?(?:团购)?卡券|待核销|\d+\s*次卡|[一二两三四五六七八九十]+\s*次卡|团购次卡)"""
+    )
+    private val VOUCHER_COUNT_ARABIC_RE = Regex("""(?<!\d)(\d{1,2})\s*(?:次卡|次|张(?![A-Za-z0-9]))""")
+    private val VOUCHER_COUNT_CN_RE = Regex("""([一二两三四五六七八九十]{1,3})\s*(?:次卡|次|张(?![A-Za-z0-9]))""")
+    private val VOUCHER_HOARD_STRIP_PHRASES = listOf(
+        "放进团购卡券", "存入团购卡券", "放团购卡券", "存团购卡券", "进团购卡券", "入团购卡券", "记到团购卡券", "记团购卡券",
+        "放进卡券", "存入卡券", "放卡券", "存卡券", "进卡券", "入卡券", "记到卡券", "记卡券",
+        "囤了一张", "囤一张", "囤了张", "囤了个", "囤了", "囤个", "囤的", "囤券", "待核销"
+    ).sortedByDescending { it.length }
     private val ACTUAL_PAY_CLAUSE_RE = Regex(
         """(?:实付|实际支付|实际付款|实际消费|实际扣款|折后|到手|最终付|实扣|实花|应付|实收|实际到账)"""
     )
@@ -117,6 +135,9 @@ object NaturalLanguageBillParser {
         "兼职", "外快", "稿费", "报销", "退款", "返现", "收款", "到账", "入账",
         "收红包", "红包收入", "礼金", "收入", "进账", "赚了", "领了", "发了", "收到", "卖了", "闲鱼卖"
     )
+    private val OUTGOING_SEND_OR_SPEND_RE = Regex(
+        """(?:给.{0,10}发了|发红包|发了.{0,8}红包|花了|付了|买了)"""
+    )
 
     private val TRANSFER_PATTERNS = listOf(
         Regex("""从(.+?)转(?:账|入|到|给)?(.+)"""),
@@ -127,7 +148,7 @@ object NaturalLanguageBillParser {
         "餐饮" to listOf(
             "早餐", "早饭", "午餐", "午饭", "中饭", "晚餐", "晚饭", "夜宵", "宵夜",
             "吃饭", "聚餐", "外卖", "美团", "饿了么", "火锅", "烧烤", "拉面", "牛肉面",
-            "麻辣烫", "饺子", "包子", "快餐", "炒菜", "麦当劳", "肯德基", "汉堡", "披萨",
+            "麻辣烫", "饺子", "包子", "肉包", "鸡公煲", "快餐", "炒菜", "麦当劳", "肯德基", "汉堡", "披萨",
             "食堂", "餐厅", "饭店", "盒饭", "盖浇饭", "米线", "粉", "粥", "寿司", "烤肉", "买菜", "水果"
         ),
         "饮品" to listOf(
@@ -148,7 +169,8 @@ object NaturalLanguageBillParser {
         ),
         "娱乐" to listOf(
             "电影", "影院", "游戏", "充值", "Steam", "Switch", "门票", "KTV", "剧本杀",
-            "密室", "旅游", "景点", "演唱会", "音乐节", "会员", "腾讯视频", "B站", "网易云", "QQ音乐", "健身"
+            "密室", "旅游", "景点", "演唱会", "音乐节", "会员", "腾讯视频", "B站", "网易云", "QQ音乐",
+            "健身", "网吧", "网咖", "桌游", "台球", "棋牌"
         ),
         "住房" to listOf(
             "房租", "租房", "物业", "水费", "电费", "燃气", "宽带", "网费", "话费", "流量", "水电", "房贷", "暖气"
@@ -223,7 +245,8 @@ object NaturalLanguageBillParser {
         val originalCents: Long,
         var discountCents: Long = 0L,
         var actualPayCents: Long? = null,
-        var hasExplicitAccount: Boolean = false
+        var hasExplicitAccount: Boolean = false,
+        val discountTags: MutableList<Pair<String, Long>> = mutableListOf()
     )
 
     fun parseBatch(
@@ -290,8 +313,9 @@ object NaturalLanguageBillParser {
                 return@forEachIndexed
             }
 
-            // 2. Standalone discount clause (e.g. "优惠5元", "立减3元", "满减10")
-            if (drafts.isNotEmpty() && clauseAmount != null && isDiscountClause(cleanForClause)) {
+            // 2. Standalone discount clause (e.g. "优惠5元", "农行卡立减金减了1.88", "支付宝碰一下立减1.5")
+            if (drafts.isNotEmpty() && clauseAmount != null && isDiscountClause(cleanForClause, accounts)) {
+                val discountLabel = extractDiscountLabel(cleanForClause)
                 val orderStart = pendingOrderScopeStart
                 if (orderStart != null && pendingOrderScopeEnd == drafts.size && pendingOrderScopeEnd - orderStart >= 2) {
                     val groupDrafts = drafts.subList(orderStart, pendingOrderScopeEnd)
@@ -299,7 +323,7 @@ object NaturalLanguageBillParser {
                     if (clauseAmount in 1L until baseSum) {
                         val targetTotal = baseSum - clauseAmount
                         allocateWholeOrderAmount(groupDrafts, targetTotal)
-                        val msg = "已按整单优惠 ${MoneyFormatter.formatCents(clauseAmount)}（实付 ${MoneyFormatter.formatCents(targetTotal)}）按比例分摊到 ${groupDrafts.size} 笔，点击单笔可微调"
+                        val msg = "已按整单$discountLabel ${MoneyFormatter.formatCents(clauseAmount)}（实付 ${MoneyFormatter.formatCents(targetTotal)}）按比例分摊到 ${groupDrafts.size} 笔，点击单笔可微调"
                         lastWholeOrderWarningIndex?.let { idxWarn ->
                             warnings[idxWarn] = msg
                         } ?: run {
@@ -312,6 +336,18 @@ object NaturalLanguageBillParser {
                 } else {
                     val target = drafts.last()
                     target.discountCents += clauseAmount
+                    target.discountTags.add(discountLabel to clauseAmount)
+                    if (!target.hasExplicitAccount && target.bill.type != TransactionType.TRANSFER) {
+                        val discountAccount = matchAccountExactOrAlias(cleanForClause, accounts)
+                        if (discountAccount != null) {
+                            target.bill = target.bill.copy(
+                                accountId = discountAccount.id,
+                                accountName = discountAccount.name,
+                                accountWarning = null
+                            )
+                            target.hasExplicitAccount = true
+                        }
+                    }
                 }
                 return@forEachIndexed
             }
@@ -379,6 +415,20 @@ object NaturalLanguageBillParser {
                 return@forEachIndexed
             }
 
+            // 3.5 Standalone trailing voucher hoarding clause (e.g. "买火锅团购券88，放卡券" or "，待核销")
+            if (drafts.isNotEmpty() && clauseAmount == null && VOUCHER_HOARD_INTENT_RE.containsMatchIn(cleanForClause)) {
+                val target = drafts.last()
+                if (target.bill.type == TransactionType.EXPENSE) {
+                    val parsedCount = extractVoucherCount(cleanForClause)
+                    val resolvedCount = if (parsedCount > 1) parsedCount else target.bill.voucherCount
+                    target.bill = target.bill.copy(
+                        saveAsVoucher = true,
+                        voucherCount = resolvedCount
+                    )
+                }
+                return@forEachIndexed
+            }
+
             // 4. Normal standalone transaction segment
             pendingOrderScopeStart = null
             lastWholeOrderWarningIndex = null
@@ -421,9 +471,23 @@ object NaturalLanguageBillParser {
                 .joinToString("；")
                 .ifBlank { null }
 
+            val finalNote = if (finalCents < draft.originalCents && draft.discountTags.isNotEmpty()) {
+                val tagText = draft.discountTags.joinToString("、") { (label, cents) ->
+                    "$label -${MoneyFormatter.formatCompactCents(cents)}"
+                }
+                if (draft.bill.note.isBlank()) {
+                    tagText
+                } else {
+                    "${draft.bill.note}（$tagText）"
+                }.take(80)
+            } else {
+                draft.bill.note
+            }
+
             draft.bill.copy(
                 id = "${finalIdx}_${draft.bill.occurredAt}_${finalCents}",
                 amountCents = finalCents,
+                note = finalNote,
                 accountWarning = mergedWarning
             )
         }
@@ -501,13 +565,79 @@ object NaturalLanguageBillParser {
         return remainder.isEmpty()
     }
 
-    private fun isDiscountClause(cleanText: String): Boolean {
+    private fun isDiscountClause(cleanText: String, accounts: List<AccountModel>): Boolean {
         val trimmed = cleanText.trim()
         if (!DISCOUNT_CLAUSE_RE.containsMatchIn(trimmed)) return false
-        // Must not simultaneously be a standalone income entry like "返现5元" without discount phrasing
-        val stripped = stripAmountsForSemanticCheck(DISCOUNT_CLAUSE_RE.replace(trimmed, " "))
-            .replace(Regex("""(?:活动|平台|商家|美团|滴滴|微信|支付宝|用|领|用了|领了|叠加|再|又|共|元钱|块钱|元|块|钱|了|的|\s|[，。,；;：:])"""), "")
-        return stripped.length <= 2
+        if (DISCOUNT_NON_STANDALONE_VERB_RE.containsMatchIn(trimmed)) return false
+        var stripped = stripAmountsForSemanticCheck(trimmed)
+        stripped = stripAccountTokensForSemanticCheck(stripped, accounts)
+        stripped = DISCOUNT_CLAUSE_RE.replace(stripped, " ")
+        stripped = stripped.replace(
+            Regex(
+                """(?:碰一下|碰一碰|云闪付|银联|龙支付|掌银|翼支付|数字人民币|数币|支付宝|微信|美团|饿了么|淘宝|天猫|京东|拼多多|抖音|滴滴|高德|活动|平台|商家|银行|信用卡|储蓄卡|卡|积分|淘金币|京豆|红包|会员|但是|不过|然后|而且|其中|叠加|使用|用了|领了|领取|用|领|再|又|共|有|元钱|块钱|元|块|钱|了|的|\s|[，。,；;：:])"""
+            ),
+            ""
+        )
+        return stripped.length <= 3
+    }
+
+    private fun extractDiscountLabel(cleanText: String): String {
+        val text = cleanText.trim()
+        val matchedBank = BANK_BRANDS.firstOrNull { brand ->
+            brand.aliases.any { text.contains(it, ignoreCase = true) }
+        }?.displayLabel
+
+        return when {
+            text.contains("碰一下") || text.contains("碰一碰") -> {
+                if (text.contains("支付宝", ignoreCase = true) || text.contains("zfb", ignoreCase = true)) {
+                    "支付宝碰一下立减"
+                } else {
+                    "碰一下立减"
+                }
+            }
+            matchedBank != null -> when {
+                text.contains("立减金") -> "${matchedBank}立减金"
+                text.contains("刷卡金") -> "${matchedBank}刷卡金"
+                text.contains("满减") -> "${matchedBank}满减"
+                text.contains("立减") -> "${matchedBank}立减"
+                else -> "${matchedBank}优惠"
+            }
+            text.contains("微信", ignoreCase = true) -> when {
+                text.contains("立减金") -> "微信立减金"
+                text.contains("红包") -> "微信红包抵扣"
+                text.contains("立减") -> "微信立减"
+                else -> "微信优惠"
+            }
+            text.contains("支付宝", ignoreCase = true) -> when {
+                text.contains("红包") -> "支付宝红包抵扣"
+                text.contains("立减金") -> "支付宝立减金"
+                text.contains("立减") -> "支付宝立减"
+                else -> "支付宝优惠"
+            }
+            text.contains("云闪付") || text.contains("银联") -> "云闪付立减"
+            text.contains("国补") || text.contains("国家补贴") || text.contains("政府补贴") -> "国补"
+            text.contains("消费券") -> "消费券"
+            text.contains("百亿补贴") -> "百亿补贴"
+            text.contains("神券") -> when {
+                text.contains("美团") -> "美团神券"
+                text.contains("饿了么") -> "饿了么神券"
+                else -> "平台神券"
+            }
+            text.contains("淘金币") -> "淘金币抵扣"
+            text.contains("京豆") -> "京豆抵扣"
+            text.contains("积分") -> "积分抵扣"
+            text.contains("红包") -> "红包抵扣"
+            text.contains("会员") -> "会员折扣"
+            text.contains("立减金") -> "立减金"
+            text.contains("刷卡金") -> "刷卡金"
+            text.contains("随机立减") || text.contains("随机减") -> "随机立减"
+            text.contains("满减") -> "满减"
+            text.contains("代金券") -> "代金券"
+            text.contains("折扣券") -> "折扣券"
+            text.contains("优惠券") -> "优惠券"
+            text.contains("立减") -> "立减"
+            else -> "优惠"
+        }
     }
 
     private fun isActualPayClause(cleanText: String): Boolean {
@@ -570,7 +700,15 @@ object NaturalLanguageBillParser {
 
     private fun findDateTimeRanges(text: String): List<IntRange> {
         val ranges = ArrayList<IntRange>()
-        listOf(FULL_DATE_RE, MONTH_DAY_RE, HEAD_DOT_DATE_RE, TIME_RE).forEach { re ->
+        listOf(
+            FULL_DATE_RE,
+            SHORT_YEAR_CN_DATE_RE,
+            SHORT_YEAR_SEP_DATE_RE,
+            REL_YEAR_DATE_RE,
+            MONTH_DAY_RE,
+            HEAD_DOT_DATE_RE,
+            TIME_RE
+        ).forEach { re ->
             re.findAll(text).forEach { ranges.add(it.range) }
         }
         return ranges
@@ -622,9 +760,15 @@ object NaturalLanguageBillParser {
         val resolvedType = when {
             isTransfer && accounts.size >= 2 -> TransactionType.TRANSFER
             explicitType != null && explicitType != TransactionType.TRANSFER -> explicitType
-            INCOME_KEYWORDS.any { working.contains(it) } -> TransactionType.INCOME
+            INCOME_KEYWORDS.any { kw ->
+                working.contains(kw) && (kw != "发了" || !OUTGOING_SEND_OR_SPEND_RE.containsMatchIn(working))
+            } -> TransactionType.INCOME
             else -> TransactionType.EXPENSE
         }
+
+        val isVoucherHoard = resolvedType == TransactionType.EXPENSE &&
+            VOUCHER_HOARD_INTENT_RE.containsMatchIn(textForAmount)
+        val voucherCount = if (isVoucherHoard) extractVoucherCount(textForAmount) else 1
 
         val fromResolution: AccountResolution
         val targetAccount: AccountModel?
@@ -633,7 +777,12 @@ object NaturalLanguageBillParser {
             fromResolution = AccountResolution(pair.first, null, null)
             targetAccount = pair.second
         } else {
-            fromResolution = detectSingleAccountWithWarning(working, accounts)
+            val candidateAccounts = if (isVoucherHoard) {
+                accounts.filter { it.type != AccountType.PREPAID }.ifEmpty { accounts }
+            } else {
+                accounts
+            }
+            fromResolution = detectSingleAccountWithWarning(working, candidateAccounts)
             targetAccount = null
         }
 
@@ -650,7 +799,8 @@ object NaturalLanguageBillParser {
             mentionedAccountToken = fromResolution.matchedToken,
             matchedCategoryName = resolvedCategory?.name,
             type = resolvedType,
-            stripDayOnly = stripDayOnly
+            stripDayOnly = stripDayOnly,
+            isVoucherHoard = isVoucherHoard
         )
 
         return ParsedNaturalBill(
@@ -677,8 +827,22 @@ object NaturalLanguageBillParser {
             note = cleanNote,
             occurredAt = occurredAt,
             rawSegment = rawInput,
-            accountWarning = fromResolution.warning
+            accountWarning = fromResolution.warning,
+            saveAsVoucher = isVoucherHoard,
+            voucherCount = voucherCount
         )
+    }
+
+    private fun extractVoucherCount(text: String): Int {
+        VOUCHER_COUNT_ARABIC_RE.find(text)?.let { m ->
+            val count = m.groupValues[1].toIntOrNull()
+            if (count != null && count in 1..99) return count
+        }
+        VOUCHER_COUNT_CN_RE.find(text)?.let { m ->
+            val count = parseChineseNumberToYuan(m.groupValues[1])?.toInt()
+            if (count != null && count in 1..99) return count
+        }
+        return 1
     }
 
     private fun extractBestAmount(text: String): AmountExtraction? {
@@ -884,18 +1048,49 @@ object NaturalLanguageBillParser {
                 runCatching { return LocalDate.of(y, mo, d) }
             }
         }
+        SHORT_YEAR_CN_DATE_RE.find(text)?.let { m ->
+            val shortYear = m.groupValues[1].toIntOrNull()
+            val mo = m.groupValues[2].toIntOrNull()
+            val d = m.groupValues[3].toIntOrNull()
+            if (shortYear != null && mo != null && d != null) {
+                val fullYear = (today.year / 100) * 100 + shortYear
+                runCatching { return LocalDate.of(fullYear, mo, d) }
+            }
+        }
+        SHORT_YEAR_SEP_DATE_RE.find(text)?.let { m ->
+            val shortYear = m.groupValues[1].toIntOrNull()
+            val mo = m.groupValues[2].toIntOrNull()
+            val d = m.groupValues[3].toIntOrNull()
+            if (shortYear != null && mo != null && d != null && mo in 1..12 && d in 1..31) {
+                val fullYear = (today.year / 100) * 100 + shortYear
+                runCatching { return LocalDate.of(fullYear, mo, d) }
+            }
+        }
+        REL_YEAR_DATE_RE.find(text)?.let { m ->
+            val yearOffset = when (m.groupValues[1]) {
+                "前年" -> -2
+                "去年" -> -1
+                "明年" -> 1
+                else -> 0
+            }
+            val mo = m.groupValues[2].toIntOrNull()
+            val d = m.groupValues[3].toIntOrNull()
+            if (mo != null && d != null) {
+                runCatching { return LocalDate.of(today.year + yearOffset, mo, d) }
+            }
+        }
         MONTH_DAY_RE.find(text)?.let { m ->
             val mo = m.groupValues[1].toIntOrNull()
             val d = m.groupValues[2].toIntOrNull()
             if (mo != null && d != null) {
-                runCatching { return LocalDate.of(today.year, mo, d) }
+                resolveMonthDayWithoutYear(mo, d, today)?.let { return it }
             }
         }
         HEAD_DOT_DATE_RE.find(text)?.let { m ->
             val mo = m.groupValues[1].toIntOrNull()
             val d = m.groupValues[2].toIntOrNull()
             if (mo != null && d != null && mo in 1..12 && d in 1..31) {
-                runCatching { return LocalDate.of(today.year, mo, d) }
+                resolveMonthDayWithoutYear(mo, d, today)?.let { return it }
             }
         }
         if (referenceDate != null) {
@@ -933,6 +1128,25 @@ object NaturalLanguageBillParser {
             return if (isLastWeek) candidate.minusWeeks(1) else candidate
         }
         return null
+    }
+
+    /**
+     * Resolves a year-less date such as "12月31日" relative to [today].
+     * When the current-year candidate lies more than 7 days in the future (e.g., recording
+     * "12月31日" on Jan 1 of the next year), rolls back one year to avoid silently filing
+     * yesterday's bills a year into the future.
+     */
+    private fun resolveMonthDayWithoutYear(month: Int, day: Int, today: LocalDate): LocalDate? {
+        val thisYearCandidate = runCatching { LocalDate.of(today.year, month, day) }.getOrNull()
+        if (thisYearCandidate != null) {
+            return if (thisYearCandidate.isAfter(today.plusDays(7))) {
+                runCatching { LocalDate.of(today.year - 1, month, day) }.getOrDefault(thisYearCandidate)
+            } else {
+                thisYearCandidate
+            }
+        }
+        // Handle Feb 29 when current year is non-leap but previous year was leap
+        return runCatching { LocalDate.of(today.year - 1, month, day) }.getOrNull()
     }
 
     internal fun parseDate(text: String, today: LocalDate): LocalDate =
@@ -974,6 +1188,9 @@ object NaturalLanguageBillParser {
     private fun stripDate(text: String, stripDayOnly: Boolean = false): String {
         var t = text
         t = FULL_DATE_RE.replace(t, " ")
+        t = SHORT_YEAR_CN_DATE_RE.replace(t, " ")
+        t = SHORT_YEAR_SEP_DATE_RE.replace(t, " ")
+        t = REL_YEAR_DATE_RE.replace(t, " ")
         t = MONTH_DAY_RE.replace(t, " ")
         t = HEAD_DOT_DATE_RE.replace(t, " ")
         if (stripDayOnly) {
@@ -1136,7 +1353,8 @@ object NaturalLanguageBillParser {
         mentionedAccountToken: String?,
         matchedCategoryName: String?,
         type: TransactionType,
-        stripDayOnly: Boolean = false
+        stripDayOnly: Boolean = false,
+        isVoucherHoard: Boolean = false
     ): String {
         var cleaned = stripDateAndTime(raw, stripDayOnly = stripDayOnly)
 
@@ -1165,6 +1383,11 @@ object NaturalLanguageBillParser {
         }
 
         // 3. Remove spoken action filler verbs & particles
+        if (isVoucherHoard) {
+            for (phrase in VOUCHER_HOARD_STRIP_PHRASES) {
+                cleaned = cleaned.replace(phrase, " ")
+            }
+        }
         for (filler in FILLER_PHRASES) {
             cleaned = cleaned.replace(filler, " ")
         }
@@ -1175,7 +1398,11 @@ object NaturalLanguageBillParser {
             .trim()
 
         // 4. Trim residual standalone leading/trailing prepositions & Chinese particles
-        val trimChars = setOf('的', '了', '到', '给', '用', '从', '在', '去', '把', '买', '吃', '喝', '发', '块', '元', '钱', ' ')
+        val trimChars = if (isVoucherHoard) {
+            setOf('的', '了', '到', '给', '用', '从', '在', '去', '把', '买', '吃', '喝', '发', '囤', '块', '元', '钱', ' ')
+        } else {
+            setOf('的', '了', '到', '给', '用', '从', '在', '去', '把', '买', '吃', '喝', '发', '块', '元', '钱', ' ')
+        }
         while (cleaned.isNotEmpty() && cleaned.first() in trimChars) {
             cleaned = cleaned.drop(1)
         }

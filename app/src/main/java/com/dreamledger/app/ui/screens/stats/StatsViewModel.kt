@@ -129,4 +129,18 @@ class StatsViewModel @Inject constructor(
     fun resetToCurrentPeriod() {
         queryFlow.value = queryFlow.value.copy(yearMonth = YearMonth.now())
     }
+
+    fun observeCategoryDetail(
+        period: StatsPeriod,
+        year: Int,
+        month: Int,
+        type: TransactionType,
+        categoryId: Long
+    ) = repository.observeCategoryDetailTransactions(
+        period = period,
+        year = year,
+        month = month,
+        type = type,
+        categoryId = categoryId
+    )
 }

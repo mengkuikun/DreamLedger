@@ -9,11 +9,13 @@ import com.dreamledger.app.data.local.dao.CategoryDao
 import com.dreamledger.app.data.local.dao.ImportBatchDao
 import com.dreamledger.app.data.local.dao.MerchantRuleDao
 import com.dreamledger.app.data.local.dao.TransactionDao
+import com.dreamledger.app.data.local.dao.VoucherDao
 import com.dreamledger.app.data.local.entity.AccountEntity
 import com.dreamledger.app.data.local.entity.CategoryEntity
 import com.dreamledger.app.data.local.entity.ImportBatchEntity
 import com.dreamledger.app.data.local.entity.MerchantRuleEntity
 import com.dreamledger.app.data.local.entity.TransactionEntity
+import com.dreamledger.app.data.local.entity.VoucherEntity
 
 @Database(
     entities = [
@@ -21,9 +23,10 @@ import com.dreamledger.app.data.local.entity.TransactionEntity
         CategoryEntity::class,
         TransactionEntity::class,
         ImportBatchEntity::class,
-        MerchantRuleEntity::class
+        MerchantRuleEntity::class,
+        VoucherEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class DreamDatabase : RoomDatabase() {
@@ -32,6 +35,7 @@ abstract class DreamDatabase : RoomDatabase() {
     abstract fun transactionDao(): TransactionDao
     abstract fun importBatchDao(): ImportBatchDao
     abstract fun merchantRuleDao(): MerchantRuleDao
+    abstract fun voucherDao(): VoucherDao
 
     companion object {
         /**
@@ -92,6 +96,44 @@ abstract class DreamDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     "ALTER TABLE `import_batches` ADD COLUMN `affectsBalance` INTEGER NOT NULL DEFAULT 1"
+                )
+            }
+        }
+
+        /**
+         * Lossless v3 -> v4 migration adding the standalone `vouchers` table for group-buy
+         * vouchers & multi-use punch cards while leaving all existing ledger tables untouched.
+         */
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vouchers` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `totalPaidCents` INTEGER NOT NULL,
+                        `remainingCents` INTEGER NOT NULL,
+                        `totalCount` INTEGER NOT NULL,
+                        `usedCount` INTEGER NOT NULL,
+                        `sourceAccountId` INTEGER,
+                        `voucherAccountId` INTEGER NOT NULL,
+                        `categoryId` INTEGER,
+                        `purchasedAt` INTEGER NOT NULL,
+                        `expiresAt` INTEGER,
+                        `status` TEXT NOT NULL,
+                        `purchaseTxId` INTEGER,
+                        `note` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_vouchers_status_expiresAt` " +
+                        "ON `vouchers` (`status`, `expiresAt`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_vouchers_voucherAccountId` " +
+                        "ON `vouchers` (`voucherAccountId`)"
                 )
             }
         }

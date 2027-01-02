@@ -276,4 +276,28 @@ class AppUpdateParserTest {
         """.trimIndent()
         assertEquals("", AppUpdateParser.formatReleaseNotesForDisplay(legacyCiOnlyBody))
     }
+
+    @Test
+    fun mapsRawDownloadExceptionsToFriendlyChineseMessages() {
+        val h2Preface = AppUpdateParser.describeDownloadError(
+            java.io.IOException("Required SETTINGS preface not received")
+        )
+        assertTrue(h2Preface.contains("中断"))
+        assertFalse(h2Preface.contains("SETTINGS"))
+
+        val timeout = AppUpdateParser.describeDownloadError(java.net.SocketTimeoutException("timeout"))
+        assertTrue(timeout.contains("超时"))
+
+        val dns = AppUpdateParser.describeDownloadError(java.net.UnknownHostException("objects.githubusercontent.com"))
+        assertTrue(dns.contains("地址"))
+
+        val ssl = AppUpdateParser.describeDownloadError(javax.net.ssl.SSLHandshakeException("handshake failed"))
+        assertTrue(ssl.contains("安全连接"))
+
+        val localizedHttp = AppUpdateParser.describeDownloadError(java.io.IOException("下载安装包失败（HTTP 502）"))
+        assertEquals("下载安装包失败（HTTP 502）", localizedHttp)
+
+        val sec = AppUpdateParser.describeDownloadError(SecurityException("安装包 SHA-256 校验失败"))
+        assertEquals("安装包 SHA-256 校验失败", sec)
+    }
 }

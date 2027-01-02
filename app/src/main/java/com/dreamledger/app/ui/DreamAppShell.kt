@@ -27,9 +27,12 @@ import androidx.compose.ui.util.fastRoundToInt
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dreamledger.app.core.logging.DreamLogger
+import com.dreamledger.app.domain.model.StatsPeriod
 import com.dreamledger.app.domain.model.SubPageTransitionStyle
 import com.dreamledger.app.domain.model.TransactionType
 import com.dreamledger.app.domain.model.UserPreferences
+import com.dreamledger.app.domain.util.DreamDeepLinkParser
+import com.dreamledger.app.domain.util.DreamShortcutAction
 import com.dreamledger.app.ui.components.debug.FpsOverlayHud
 import com.dreamledger.app.ui.components.glass.DreamTab
 import com.dreamledger.app.ui.components.glass.SplitLiquidGlassDock
@@ -39,6 +42,7 @@ import com.dreamledger.app.ui.components.onboarding.OnboardingTarget
 import com.dreamledger.app.ui.components.onboarding.SpotlightOnboardingOverlay
 import com.dreamledger.app.ui.screens.assets.AssetsScreen
 import com.dreamledger.app.ui.screens.assets.AssetsViewModel
+import com.dreamledger.app.ui.screens.assets.VouchersSubScreen
 import com.dreamledger.app.ui.screens.editor.QuickNaturalBillSheet
 import com.dreamledger.app.ui.screens.editor.RecordEditorSheet
 import com.dreamledger.app.ui.screens.editor.RecordEditorViewModel
@@ -52,6 +56,7 @@ import com.dreamledger.app.ui.screens.settings.SettingsScreen
 import com.dreamledger.app.ui.screens.settings.SettingsSubPage
 import com.dreamledger.app.ui.screens.settings.SettingsViewModel
 import com.dreamledger.app.ui.screens.settings.ThemeSubScreen
+import com.dreamledger.app.ui.screens.stats.StatsCategoryDetailSubScreen
 import com.dreamledger.app.ui.screens.stats.StatsScreen
 import com.dreamledger.app.ui.screens.stats.StatsViewModel
 import com.dreamledger.app.ui.util.LocalPrivacyMaskEnabled
@@ -81,6 +86,18 @@ private sealed interface DreamRoute : NavKey {
     data object About : DreamRoute
     data object Changelog : DreamRoute
     data object OpenSource : DreamRoute
+    data object Vouchers : DreamRoute
+    data class StatsCategoryDetail(
+        val period: StatsPeriod,
+        val year: Int,
+        val month: Int,
+        val type: TransactionType,
+        val categoryId: Long,
+        val categoryName: String,
+        val categoryIconKey: String,
+        val categoryColorArgb: Long,
+        val currencySymbol: String
+    ) : DreamRoute
 }
 
 private fun SettingsSubPage.toNavRoute(): DreamRoute = when (this) {
@@ -155,8 +172,38 @@ fun DreamAppShell(
 
     LaunchedEffect(pendingDeepLinkUri) {
         if (!pendingDeepLinkUri.isNullOrBlank()) {
-            editorViewModel.startFromDeepLink(pendingDeepLinkUri) {
-                showEditor = true
+            when (DreamDeepLinkParser.parseShortcutAction(pendingDeepLinkUri)) {
+                DreamShortcutAction.EXPENSE -> {
+                    DreamLogger.i("Shortcut", "Launch quick expense editor")
+                    while (backStack.size > 1) {
+                        backStack.removeAt(backStack.lastIndex)
+                    }
+                    showNaturalSheet = false
+                    editorViewModel.startNew(TransactionType.EXPENSE)
+                    showEditor = true
+                }
+                DreamShortcutAction.SPOKEN -> {
+                    DreamLogger.i("Shortcut", "Launch spoken bookkeeping sheet")
+                    while (backStack.size > 1) {
+                        backStack.removeAt(backStack.lastIndex)
+                    }
+                    showEditor = false
+                    showNaturalSheet = true
+                }
+                DreamShortcutAction.TRANSFER -> {
+                    DreamLogger.i("Shortcut", "Launch quick transfer editor")
+                    while (backStack.size > 1) {
+                        backStack.removeAt(backStack.lastIndex)
+                    }
+                    showNaturalSheet = false
+                    editorViewModel.startNew(TransactionType.TRANSFER)
+                    showEditor = true
+                }
+                null -> {
+                    editorViewModel.startFromDeepLink(pendingDeepLinkUri) {
+                        showEditor = true
+                    }
+                }
             }
             onConsumeDeepLink()
         }
@@ -290,7 +337,22 @@ fun DreamAppShell(
                                         )
                                         DreamTab.STATS -> StatsScreen(
                                             viewModel = statsViewModel,
-                                            bottomContentPadding = bottomDockClearance
+                                            bottomContentPadding = bottomDockClearance,
+                                            onCategoryClick = { period, year, month, type, stat, currencySymbol ->
+                                                pushRoute(
+                                                    DreamRoute.StatsCategoryDetail(
+                                                        period = period,
+                                                        year = year,
+                                                        month = month,
+                                                        type = type,
+                                                        categoryId = stat.category.id,
+                                                        categoryName = stat.category.name,
+                                                        categoryIconKey = stat.category.iconKey,
+                                                        categoryColorArgb = stat.category.colorArgb,
+                                                        currencySymbol = currencySymbol
+                                                    )
+                                                )
+                                            }
                                         )
                                         DreamTab.ASSETS -> AssetsScreen(
                                             viewModel = assetsViewModel,
@@ -313,6 +375,7 @@ fun DreamAppShell(
                                                 editorViewModel.startEdit(txId)
                                                 showEditor = true
                                             },
+                                            onOpenVouchers = { pushRoute(DreamRoute.Vouchers) },
                                             forceWalletPreviewForOnboarding = showOnboarding && onboardingForceWalletPreview
                                         )
                                         DreamTab.SETTINGS -> SettingsScreen(
@@ -399,6 +462,30 @@ fun DreamAppShell(
 
                     entry<DreamRoute.OpenSource>(swipeDismiss = swipeDismissDirection) {
                         OpenSourceSubScreen(onBack = popRoute)
+                    }
+
+                    entry<DreamRoute.Vouchers>(swipeDismiss = swipeDismissDirection) {
+                        VouchersSubScreen(onBack = popRoute)
+                    }
+
+                    entry<DreamRoute.StatsCategoryDetail>(swipeDismiss = swipeDismissDirection) { route ->
+                        StatsCategoryDetailSubScreen(
+                            period = route.period,
+                            year = route.year,
+                            month = route.month,
+                            type = route.type,
+                            categoryId = route.categoryId,
+                            categoryName = route.categoryName,
+                            categoryIconKey = route.categoryIconKey,
+                            categoryColorArgb = route.categoryColorArgb,
+                            currencySymbol = route.currencySymbol,
+                            viewModel = statsViewModel,
+                            onBack = popRoute,
+                            onEditTransaction = { txId ->
+                                editorViewModel.startEdit(txId)
+                                showEditor = true
+                            }
+                        )
                     }
                 }
 

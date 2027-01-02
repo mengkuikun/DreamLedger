@@ -1,5 +1,6 @@
 package com.dreamledger.app.ui.screens.stats
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,12 +24,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,6 +44,7 @@ import com.dreamledger.app.domain.model.CategoryStat
 import com.dreamledger.app.domain.model.StatsPeriod
 import com.dreamledger.app.domain.model.TransactionType
 import com.dreamledger.app.domain.model.TrendPoint
+import com.dreamledger.app.domain.util.TrendChartScaleHelper
 import com.dreamledger.app.ui.components.calendar.AnimatedPeriodPill
 import com.dreamledger.app.ui.components.calendar.MonthYearPickerDialog
 import com.dreamledger.app.ui.components.kernelsu.CategoryIconBadge
@@ -65,9 +70,16 @@ import com.patrykandpatrick.vico.compose.cartesian.layer.ColumnCartesianLayer
 import com.patrykandpatrick.vico.compose.cartesian.layer.LineCartesianLayer
 import com.patrykandpatrick.vico.compose.cartesian.layer.rememberColumnCartesianLayer
 import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLineCartesianLayer
+import com.patrykandpatrick.vico.compose.cartesian.marker.DefaultCartesianMarker
+import com.patrykandpatrick.vico.compose.cartesian.marker.rememberDefaultCartesianMarker
 import com.patrykandpatrick.vico.compose.cartesian.rememberCartesianChart
 import com.patrykandpatrick.vico.compose.common.Fill
+import com.patrykandpatrick.vico.compose.common.Insets
 import com.patrykandpatrick.vico.compose.common.component.LineComponent
+import com.patrykandpatrick.vico.compose.common.component.ShapeComponent
+import com.patrykandpatrick.vico.compose.common.component.rememberLineComponent
+import com.patrykandpatrick.vico.compose.common.component.rememberShapeComponent
+import com.patrykandpatrick.vico.compose.common.component.rememberTextComponent
 import com.patrykandpatrick.vico.compose.pie.PieChart
 import com.patrykandpatrick.vico.compose.pie.PieChartHost
 import com.patrykandpatrick.vico.compose.pie.PieSize
@@ -75,15 +87,18 @@ import com.patrykandpatrick.vico.compose.pie.data.PieChartModelProducer
 import com.patrykandpatrick.vico.compose.pie.data.pieModel
 import com.patrykandpatrick.vico.compose.pie.rememberPieChart
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.TabRowWithContour
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun StatsScreen(
     viewModel: StatsViewModel,
     bottomContentPadding: Dp,
+    onCategoryClick: (period: StatsPeriod, year: Int, month: Int, type: TransactionType, stat: CategoryStat, currencySymbol: String) -> Unit = { _, _, _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -92,6 +107,7 @@ fun StatsScreen(
     val isExpense = state.selectedType == TransactionType.EXPENSE
     val accentColor = if (isExpense) dreamColors.expense else dreamColors.income
     var showPeriodPicker by remember { mutableStateOf(false) }
+    var compressedTrendScale by rememberSaveable { mutableStateOf(false) }
 
     val periodLabel = when (state.period) {
         StatsPeriod.MONTH -> "${state.year}年${state.month}月"
@@ -192,6 +208,9 @@ fun StatsScreen(
             }
 
             item(key = "trend_chart_card", contentType = "trend_chart") {
+                val hasOutlier = remember(state.snapshot.trendPoints) {
+                    TrendChartScaleHelper.hasExtremeOutlier(state.snapshot.trendPoints)
+                }
                 Column(modifier = Modifier.fillMaxWidth()) {
                     DreamSectionHeader(
                         title = if (state.period == StatsPeriod.MONTH) "每日趋势" else "月度对比",
@@ -201,6 +220,52 @@ fun StatsScreen(
                         if (state.snapshot.totalCents <= 0L || state.snapshot.trendPoints.isEmpty()) {
                             EmptyChartPlaceholder(text = "当前周期暂无${if (isExpense) "支出" else "收入"}趋势数据")
                         } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = when {
+                                        compressedTrendScale -> "平缓缩放 · 滑动可看精确金额"
+                                        hasOutlier -> "检测到高额峰值，可切平缓缩放"
+                                        else -> "点按或滑动曲线查看精确金额"
+                                    },
+                                    color = if (hasOutlier && !compressedTrendScale) {
+                                        accentColor
+                                    } else {
+                                        MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = if (hasOutlier && !compressedTrendScale) FontWeight.Medium else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp)
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .clip(Capsule())
+                                        .background(MiuixTheme.colorScheme.surface)
+                                        .padding(2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TrendScaleChip(
+                                        label = "原比例",
+                                        selected = !compressedTrendScale,
+                                        onClick = { compressedTrendScale = false }
+                                    )
+                                    TrendScaleChip(
+                                        label = "平缓缩放",
+                                        selected = compressedTrendScale,
+                                        onClick = { compressedTrendScale = true }
+                                    )
+                                }
+                            }
                             // CRITICAL: key(state.snapshot.period) forces Vico's CartesianChartHost
                             // to cleanly dispose its remembered Line/Column DrawingModel state when
                             // switching between MONTH (LineCartesianLayer) and YEAR (ColumnCartesianLayer).
@@ -208,6 +273,9 @@ fun StatsScreen(
                                 if (state.snapshot.period == StatsPeriod.MONTH) {
                                     MonthlyLineTrendChart(
                                         points = state.snapshot.trendPoints,
+                                        year = state.snapshot.year,
+                                        month = state.snapshot.month,
+                                        compressedScale = compressedTrendScale,
                                         accentColor = accentColor,
                                         currencySymbol = state.currencySymbol,
                                         privacyMaskEnabled = masked
@@ -215,6 +283,9 @@ fun StatsScreen(
                                 } else {
                                     YearlyColumnTrendChart(
                                         points = state.snapshot.trendPoints,
+                                        year = state.snapshot.year,
+                                        month = state.snapshot.month,
+                                        compressedScale = compressedTrendScale,
                                         accentColor = accentColor,
                                         currencySymbol = state.currencySymbol,
                                         privacyMaskEnabled = masked
@@ -230,7 +301,7 @@ fun StatsScreen(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     DreamSectionHeader(
                         title = "分类占比",
-                        trailingText = "${state.snapshot.categoryStats.size} 个分类"
+                        trailingText = "${state.snapshot.categoryStats.size} 个分类 · 点击看明细"
                     )
                     DreamSectionCard(insideMargin = PaddingValues(16.dp)) {
                         if (state.snapshot.categoryStats.isEmpty()) {
@@ -253,7 +324,17 @@ fun StatsScreen(
                                 CategoryRankRow(
                                     stat = stat,
                                     currencySymbol = state.currencySymbol,
-                                    privacyMaskEnabled = masked
+                                    privacyMaskEnabled = masked,
+                                    onClick = {
+                                        onCategoryClick(
+                                            state.snapshot.period,
+                                            state.snapshot.year,
+                                            state.snapshot.month,
+                                            state.snapshot.type,
+                                            stat,
+                                            state.currencySymbol
+                                        )
+                                    }
                                 )
                                 if (idx < state.snapshot.categoryStats.lastIndex) {
                                     HorizontalDivider(
@@ -287,19 +368,118 @@ fun StatsScreen(
 }
 
 @Composable
+private fun TrendScaleChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(Capsule())
+            .background(
+                if (selected) MiuixTheme.colorScheme.primary
+                else Color.Transparent
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (selected) {
+                MiuixTheme.colorScheme.onPrimary
+            } else {
+                MiuixTheme.colorScheme.onSurfaceVariantSummary
+            },
+            fontSize = 10.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun rememberDreamChartMarker(
+    points: List<TrendPoint>,
+    period: StatsPeriod,
+    year: Int,
+    month: Int,
+    accentColor: Color,
+    currencySymbol: String,
+    privacyMaskEnabled: Boolean
+): DefaultCartesianMarker {
+    val labelBackground = rememberShapeComponent(
+        fill = Fill(MiuixTheme.colorScheme.surfaceContainer),
+        shape = RoundedCornerShape(10.dp),
+        strokeFill = Fill(accentColor.copy(alpha = 0.55f)),
+        strokeThickness = 1.dp
+    )
+    val label = rememberTextComponent(
+        style = TextStyle(
+            color = MiuixTheme.colorScheme.onSurface,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFeatureSettings = "tnum"
+        ),
+        padding = Insets(horizontal = 8.dp, vertical = 4.dp),
+        background = labelBackground
+    )
+    val guideline = rememberLineComponent(
+        fill = Fill(accentColor.copy(alpha = 0.45f)),
+        thickness = 1.dp
+    )
+    val valueFormatter = remember(points, period, year, month, currencySymbol, privacyMaskEnabled) {
+        DefaultCartesianMarker.ValueFormatter { _, targets ->
+            val xIdx = targets.firstOrNull()?.x?.roundToInt() ?: return@ValueFormatter ""
+            val pt = points.getOrNull(xIdx) ?: return@ValueFormatter ""
+            val datePrefix = if (period == StatsPeriod.MONTH) {
+                "${month}月${xIdx + 1}日"
+            } else {
+                "${year}年${xIdx + 1}月"
+            }
+            val amountText = PrivacyMoneyFormatter.formatCents(
+                cents = pt.amountCents,
+                currencySymbol = currencySymbol,
+                masked = privacyMaskEnabled
+            )
+            "$datePrefix · $amountText"
+        }
+    }
+    return rememberDefaultCartesianMarker(
+        label = label,
+        valueFormatter = valueFormatter,
+        labelPosition = DefaultCartesianMarker.LabelPosition.Top,
+        indicator = { color ->
+            ShapeComponent(
+                fill = Fill(color),
+                shape = CircleShape,
+                strokeFill = Fill(Color.White),
+                strokeThickness = 2.dp
+            )
+        },
+        indicatorSize = 9.dp,
+        guideline = guideline
+    )
+}
+
+@Composable
 private fun MonthlyLineTrendChart(
     points: List<TrendPoint>,
+    year: Int,
+    month: Int,
+    compressedScale: Boolean,
     accentColor: Color,
     currencySymbol: String,
     privacyMaskEnabled: Boolean
 ) {
     val modelProducer = remember { CartesianChartModelProducer() }
-    val valuesYuan = remember(points) { points.map { it.amountCents / 100.0 } }
+    val chartValues = remember(points, compressedScale) {
+        points.map { TrendChartScaleHelper.toChartValue(it.amountCents, compressed = compressedScale) }
+    }
 
-    LaunchedEffect(valuesYuan) {
-        if (valuesYuan.isNotEmpty()) {
+    LaunchedEffect(chartValues) {
+        if (chartValues.isNotEmpty()) {
             modelProducer.runTransaction {
-                lineModel { series(valuesYuan) }
+                lineModel { series(chartValues) }
             }
         }
     }
@@ -321,11 +501,21 @@ private fun MonthlyLineTrendChart(
     val bottomFormatter = remember {
         CartesianValueFormatter { _, x, _ -> "${x.toInt() + 1}日" }
     }
-    val startFormatter = remember(currencySymbol, privacyMaskEnabled) {
+    val startFormatter = remember(currencySymbol, privacyMaskEnabled, compressedScale) {
         CartesianValueFormatter { _, y, _ ->
-            PrivacyMoneyFormatter.formatAxisTick((y * 100.0).toLong(), currencySymbol, privacyMaskEnabled)
+            val realCents = TrendChartScaleHelper.fromChartValueToCents(y, compressed = compressedScale)
+            PrivacyMoneyFormatter.formatAxisTick(realCents, currencySymbol, privacyMaskEnabled)
         }
     }
+    val marker = rememberDreamChartMarker(
+        points = points,
+        period = StatsPeriod.MONTH,
+        year = year,
+        month = month,
+        accentColor = accentColor,
+        currencySymbol = currencySymbol,
+        privacyMaskEnabled = privacyMaskEnabled
+    )
 
     val lineLayer = rememberLineCartesianLayer(
         lineProvider = LineCartesianLayer.LineProvider.series(
@@ -360,7 +550,8 @@ private fun MonthlyLineTrendChart(
             tick = null,
             guideline = null,
             valueFormatter = bottomFormatter
-        )
+        ),
+        marker = marker
     )
 
     CartesianChartHost(
@@ -368,24 +559,29 @@ private fun MonthlyLineTrendChart(
         modelProducer = modelProducer,
         modifier = Modifier
             .fillMaxWidth()
-            .height(210.dp)
+            .height(216.dp)
     )
 }
 
 @Composable
 private fun YearlyColumnTrendChart(
     points: List<TrendPoint>,
+    year: Int,
+    month: Int,
+    compressedScale: Boolean,
     accentColor: Color,
     currencySymbol: String,
     privacyMaskEnabled: Boolean
 ) {
     val modelProducer = remember { CartesianChartModelProducer() }
-    val valuesYuan = remember(points) { points.map { it.amountCents / 100.0 } }
+    val chartValues = remember(points, compressedScale) {
+        points.map { TrendChartScaleHelper.toChartValue(it.amountCents, compressed = compressedScale) }
+    }
 
-    LaunchedEffect(valuesYuan) {
-        if (valuesYuan.isNotEmpty()) {
+    LaunchedEffect(chartValues) {
+        if (chartValues.isNotEmpty()) {
             modelProducer.runTransaction {
-                columnModel { series(valuesYuan) }
+                columnModel { series(chartValues) }
             }
         }
     }
@@ -407,11 +603,21 @@ private fun YearlyColumnTrendChart(
     val bottomFormatter = remember {
         CartesianValueFormatter { _, x, _ -> "${(x.toInt() + 1).coerceIn(1, 12)}月" }
     }
-    val startFormatter = remember(currencySymbol, privacyMaskEnabled) {
+    val startFormatter = remember(currencySymbol, privacyMaskEnabled, compressedScale) {
         CartesianValueFormatter { _, y, _ ->
-            PrivacyMoneyFormatter.formatAxisTick((y * 100.0).toLong(), currencySymbol, privacyMaskEnabled)
+            val realCents = TrendChartScaleHelper.fromChartValueToCents(y, compressed = compressedScale)
+            PrivacyMoneyFormatter.formatAxisTick(realCents, currencySymbol, privacyMaskEnabled)
         }
     }
+    val marker = rememberDreamChartMarker(
+        points = points,
+        period = StatsPeriod.YEAR,
+        year = year,
+        month = month,
+        accentColor = accentColor,
+        currencySymbol = currencySymbol,
+        privacyMaskEnabled = privacyMaskEnabled
+    )
 
     val columnLayer = rememberColumnCartesianLayer(
         columnProvider = ColumnCartesianLayer.ColumnProvider.series(
@@ -438,7 +644,8 @@ private fun YearlyColumnTrendChart(
             tick = null,
             guideline = null,
             valueFormatter = bottomFormatter
-        )
+        ),
+        marker = marker
     )
 
     CartesianChartHost(
@@ -446,7 +653,7 @@ private fun YearlyColumnTrendChart(
         modelProducer = modelProducer,
         modifier = Modifier
             .fillMaxWidth()
-            .height(210.dp)
+            .height(216.dp)
     )
 }
 
@@ -523,7 +730,8 @@ private fun CategoryDonutVicoChart(
 private fun CategoryRankRow(
     stat: CategoryStat,
     currencySymbol: String,
-    privacyMaskEnabled: Boolean
+    privacyMaskEnabled: Boolean,
+    onClick: () -> Unit
 ) {
     val accent = Color(stat.category.colorArgb)
     val pctLabel = String.format(Locale.US, "%.1f%%", stat.percentage * 100f)
@@ -531,6 +739,8 @@ private fun CategoryRankRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -553,17 +763,29 @@ private fun CategoryRankRow(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
-                Text(
-                    text = "${PrivacyMoneyFormatter.formatCents(stat.totalCents, currencySymbol, privacyMaskEnabled)} ($pctLabel)",
-                    color = MiuixTheme.colorScheme.onSurface,
-                    style = TextStyle(
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFeatureSettings = "tnum"
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "${PrivacyMoneyFormatter.formatCents(stat.totalCents, currencySymbol, privacyMaskEnabled)} ($pctLabel)",
+                        color = MiuixTheme.colorScheme.onSurface,
+                        style = TextStyle(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum"
+                        )
                     )
-                )
+                    Icon(
+                        painter = painterResource(LucideR.drawable.lucide_ic_chevron_right),
+                        contentDescription = null,
+                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.6f),
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(6.dp))
             Box(

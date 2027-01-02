@@ -80,4 +80,23 @@ class DreamDeepLinkParserTest {
             )
         )
     }
+
+    @Test
+    fun parsesLauncherShortcutActions() {
+        assertEquals(
+            DreamShortcutAction.EXPENSE,
+            DreamDeepLinkParser.parseShortcutAction("dreamledger://shortcut?action=expense")
+        )
+        assertEquals(
+            DreamShortcutAction.SPOKEN,
+            DreamDeepLinkParser.parseShortcutAction("dreamledger://shortcut?action=spoken")
+        )
+        assertEquals(
+            DreamShortcutAction.TRANSFER,
+            DreamDeepLinkParser.parseShortcutAction("dreamledger://shortcut?action=transfer")
+        )
+        assertNull(DreamDeepLinkParser.parseShortcutAction("dreamledger://add?amount=12"))
+        assertNull(DreamDeepLinkParser.parseShortcutAction("dreamledger://shortcut?action=unknown"))
+    }
 }
+

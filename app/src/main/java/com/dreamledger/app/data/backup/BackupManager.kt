@@ -10,8 +10,10 @@ import com.dreamledger.app.data.local.entity.CategoryEntity
 import com.dreamledger.app.data.local.entity.ImportBatchEntity
 import com.dreamledger.app.data.local.entity.MerchantRuleEntity
 import com.dreamledger.app.data.local.entity.TransactionEntity
+import com.dreamledger.app.data.local.entity.VoucherEntity
 import com.dreamledger.app.data.preferences.UserPreferencesRepository
 import com.dreamledger.app.domain.model.TransactionType
+import com.dreamledger.app.domain.model.VoucherStatus
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -33,10 +35,11 @@ data class BackupPayload(
     val transactions: List<BackupTransaction>,
     val importBatches: List<BackupImportBatch> = emptyList(),
     val merchantRules: List<BackupMerchantRule> = emptyList(),
+    val vouchers: List<BackupVoucher> = emptyList(),
     val settings: BackupSettings? = null
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 2
+        const val CURRENT_SCHEMA_VERSION = 3
     }
 }
 
@@ -102,6 +105,25 @@ data class BackupMerchantRule(
 )
 
 @Serializable
+data class BackupVoucher(
+    val id: Long = 0L,
+    val title: String,
+    val totalPaidCents: Long,
+    val remainingCents: Long,
+    val totalCount: Int = 1,
+    val usedCount: Int = 0,
+    val sourceAccountId: Long? = null,
+    val voucherAccountId: Long,
+    val categoryId: Long? = null,
+    val purchasedAt: Long,
+    val expiresAt: Long? = null,
+    val status: String = VoucherStatus.ACTIVE.name,
+    val purchaseTxId: Long? = null,
+    val note: String = "",
+    val createdAt: Long = 0L
+)
+
+@Serializable
 data class BackupSettings(
     val monthlyBudgetCents: Long = 0L,
     val currencySymbol: String = "¥"
@@ -114,10 +136,11 @@ data class LedgerSummarySnapshot(
     val transactionCount: Int,
     val latestOccurredAt: Long?,
     val nonZeroAccountCount: Int = 0,
-    val importBatchCount: Int = 0
+    val importBatchCount: Int = 0,
+    val voucherCount: Int = 0
 ) {
     val hasDataToClear: Boolean
-        get() = transactionCount > 0 || nonZeroAccountCount > 0 || importBatchCount > 0
+        get() = transactionCount > 0 || nonZeroAccountCount > 0 || importBatchCount > 0 || voucherCount > 0
 }
 
 @Immutable
@@ -177,6 +200,7 @@ object BackupValidator {
         val transactions: List<TransactionEntity>,
         val importBatches: List<ImportBatchEntity>,
         val merchantRules: List<MerchantRuleEntity>,
+        val vouchers: List<VoucherEntity> = emptyList(),
         val skippedTransactionCount: Int,
         val skippedMerchantRuleCount: Int,
         val latestOccurredAt: Long?,
@@ -329,12 +353,43 @@ object BackupValidator {
             }
         }
 
+        val validVouchers = payload.vouchers
+            .filter {
+                it.title.isNotBlank() &&
+                    it.totalPaidCents > 0L &&
+                    it.remainingCents in 0L..it.totalPaidCents &&
+                    it.voucherAccountId in validAccountIds
+            }
+            .distinctBy { if (it.id > 0L) it.id else System.identityHashCode(it).toLong() }
+            .map { v ->
+                val safeStatus = runCatching { VoucherStatus.valueOf(v.status).name }
+                    .getOrDefault(VoucherStatus.ACTIVE.name)
+                VoucherEntity(
+                    id = v.id,
+                    title = v.title.trim(),
+                    totalPaidCents = v.totalPaidCents,
+                    remainingCents = v.remainingCents,
+                    totalCount = v.totalCount.coerceIn(1, 999),
+                    usedCount = v.usedCount.coerceAtLeast(0),
+                    sourceAccountId = v.sourceAccountId?.takeIf { it in validAccountIds },
+                    voucherAccountId = v.voucherAccountId,
+                    categoryId = v.categoryId?.takeIf { it in validCategoryIds },
+                    purchasedAt = v.purchasedAt,
+                    expiresAt = v.expiresAt,
+                    status = safeStatus,
+                    purchaseTxId = v.purchaseTxId,
+                    note = v.note,
+                    createdAt = v.createdAt
+                )
+            }
+
         return ValidatedBackup(
             accounts = accounts,
             categories = categories,
             transactions = transactions,
             importBatches = importBatches,
             merchantRules = merchantRules,
+            vouchers = validVouchers,
             skippedTransactionCount = skippedTransactions,
             skippedMerchantRuleCount = skippedRules,
             latestOccurredAt = transactions.maxOfOrNull { it.occurredAt },
@@ -373,8 +428,7 @@ object BackupValidator {
             else -> null
         }
 
-        val requiresEmptyConfirm = !isSafetySnapshot &&
-            blockingReason == null &&
+        val requiresEmptyConfirm = blockingReason == null &&
             validated.transactions.isEmpty() &&
             currentSummary.transactionCount > 0
 
@@ -390,7 +444,8 @@ object BackupValidator {
                 transactionCount = validated.transactions.size,
                 latestOccurredAt = validated.latestOccurredAt,
                 nonZeroAccountCount = validated.accounts.count { it.balanceCents != 0L },
-                importBatchCount = validated.importBatches.size
+                importBatchCount = validated.importBatches.size,
+                voucherCount = validated.vouchers.size
             ),
             skippedTransactionCount = validated.skippedTransactionCount,
             skippedMerchantRuleCount = validated.skippedMerchantRuleCount,
@@ -399,6 +454,14 @@ object BackupValidator {
             isSafetySnapshot = isSafetySnapshot
         )
     }
+
+    /**
+     * Only creates a pre-restore safety snapshot when the current ledger actually holds user data
+     * (transactions, non-zero account balances, or import batches), preventing misleading 0-tx
+     * snapshots from lingering in Settings after restoring onto a fresh install.
+     */
+    fun shouldCreateSafetySnapshot(currentSummary: LedgerSummarySnapshot): Boolean =
+        currentSummary.hasDataToClear
 
     private fun formatIdPreview(ids: List<Long>): String {
         val shown = ids.take(5).joinToString(", ") { "#$it" }
@@ -459,13 +522,15 @@ class BackupManager @Inject constructor(
         val categories = database.categoryDao().getAll()
         val transactions = database.transactionDao().getAll()
         val importBatches = database.importBatchDao().getAll()
+        val vouchers = database.voucherDao().getAll()
         LedgerSummarySnapshot(
             accountCount = accounts.size,
             categoryCount = categories.size,
             transactionCount = transactions.size,
             latestOccurredAt = transactions.maxOfOrNull { it.occurredAt },
             nonZeroAccountCount = accounts.count { it.balanceCents != 0L },
-            importBatchCount = importBatches.size
+            importBatchCount = importBatches.size,
+            voucherCount = vouchers.size
         )
     }
 
@@ -593,21 +658,45 @@ class BackupManager @Inject constructor(
                 updatedAt = it.updatedAt
             )
         }
+        val vouchers = database.voucherDao().getAll().map {
+            BackupVoucher(
+                id = it.id,
+                title = it.title,
+                totalPaidCents = it.totalPaidCents,
+                remainingCents = it.remainingCents,
+                totalCount = it.totalCount,
+                usedCount = it.usedCount,
+                sourceAccountId = it.sourceAccountId,
+                voucherAccountId = it.voucherAccountId,
+                categoryId = it.categoryId,
+                purchasedAt = it.purchasedAt,
+                expiresAt = it.expiresAt,
+                status = it.status,
+                purchaseTxId = it.purchaseTxId,
+                note = it.note,
+                createdAt = it.createdAt
+            )
+        }
         val prefs = preferencesRepository.preferencesFlow.first()
         val settings = BackupSettings(
             monthlyBudgetCents = prefs.monthlyBudgetCents.coerceAtLeast(0L),
             currencySymbol = prefs.currencySymbol.ifBlank { "¥" }
         )
 
+        // Smart backward compatibility: emit schemaVersion 2 when no vouchers exist so even v1.0.0
+        // can still import the backup; bump to v3 when vouchers are present so older builds won't silently drop them.
+        val exportSchemaVersion = if (vouchers.isEmpty()) 2 else BackupPayload.CURRENT_SCHEMA_VERSION
+
         BackupSerializer.encode(
             BackupPayload(
-                schemaVersion = BackupPayload.CURRENT_SCHEMA_VERSION,
+                schemaVersion = exportSchemaVersion,
                 exportedAt = System.currentTimeMillis(),
                 accounts = accounts,
                 categories = categories,
                 transactions = transactions,
                 importBatches = importBatches,
                 merchantRules = merchantRules,
+                vouchers = vouchers,
                 settings = settings
             )
         )
@@ -638,8 +727,8 @@ class BackupManager @Inject constructor(
             )
         }
 
-        if (createSafetySnapshot) {
-            // Mandatory: snapshot failure throws and aborts restore before touching Room
+        if (createSafetySnapshot && BackupValidator.shouldCreateSafetySnapshot(current)) {
+            // Mandatory when current ledger has data: snapshot failure throws and aborts restore before touching Room
             createSafetySnapshotOrThrow()
         }
 
@@ -647,6 +736,7 @@ class BackupManager @Inject constructor(
         val validated = BackupValidator.validateAndNormalize(payload)
 
         val persistedTransactionCount = database.withTransaction {
+            database.voucherDao().deleteAll()
             database.transactionDao().deleteAll()
             database.importBatchDao().deleteAll()
             database.merchantRuleDao().deleteAll()
@@ -663,6 +753,9 @@ class BackupManager @Inject constructor(
             }
             if (validated.merchantRules.isNotEmpty()) {
                 database.merchantRuleDao().upsertAll(validated.merchantRules)
+            }
+            if (validated.vouchers.isNotEmpty()) {
+                database.voucherDao().insertAll(validated.vouchers)
             }
 
             val actualCount = database.transactionDao().getAll().size

@@ -176,6 +176,7 @@ class DatabaseSeeder @Inject constructor(
         database.withTransaction {
             database.transactionDao().deleteAll()
             database.importBatchDao().deleteAll()
+            database.voucherDao().deleteAll()
             val accounts = database.accountDao().getAll()
             accounts.forEach { acc ->
                 database.accountDao().update(acc.copy(balanceCents = 0L))

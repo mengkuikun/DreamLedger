@@ -1,3 +1,9 @@
 <resources>
     <string name="app_name">夢账</string>
+    <string name="shortcut_expense_short">记一笔</string>
+    <string name="shortcut_expense_long">快速记一笔支出</string>
+    <string name="shortcut_spoken_short">口语记账</string>
+    <string name="shortcut_spoken_long">一句话口语批量记账</string>
+    <string name="shortcut_transfer_short">快速转账</string>
+    <string name="shortcut_transfer_long">账户间快速转账</string>
 </resources>

@@ -5,9 +5,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.dreamledger.app.data.preferences.UserPreferencesRepository
 import com.dreamledger.app.data.repository.LedgerRepository
+import com.dreamledger.app.data.repository.VoucherRepository
 import com.dreamledger.app.domain.model.AccountType
 import com.dreamledger.app.domain.model.AssetsOverview
 import com.dreamledger.app.domain.model.TransactionRecord
+import com.dreamledger.app.domain.model.VoucherSummary
 import com.dreamledger.app.domain.model.WalletDeckOrientation
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -30,6 +32,7 @@ data class AssetsUiState(
         accountCount = 0,
         groups = emptyList()
     ),
+    val voucherSummary: VoucherSummary = VoucherSummary(),
     val currencySymbol: String = "¥",
     val privacyMaskEnabled: Boolean = false,
     val walletViewEnabled: Boolean = true,
@@ -43,6 +46,7 @@ data class AssetsUiState(
 @OptIn(ExperimentalCoroutinesApi::class)
 class AssetsViewModel @Inject constructor(
     private val repository: LedgerRepository,
+    private val voucherRepository: VoucherRepository,
     private val preferencesRepository: UserPreferencesRepository
 ) : ViewModel() {
 
@@ -56,19 +60,21 @@ class AssetsViewModel @Inject constructor(
 
     private val primaryAssetsFlow = combine(
         repository.observeAssetsOverview(),
+        voucherRepository.observeVoucherSummary(),
         preferencesRepository.preferencesFlow,
         expandedAccountId
-    ) { overview, prefs, expandedId ->
-        Triple(overview, prefs, expandedId)
+    ) { overview, voucherSummary, prefs, expandedId ->
+        Quadruple(overview, voucherSummary, prefs, expandedId)
     }
 
     val uiState: StateFlow<AssetsUiState> = combine(
         primaryAssetsFlow,
         recentTransactionsFlow,
         feedback
-    ) { (overview, prefs, expandedId), recent, msg ->
+    ) { (overview, voucherSummary, prefs, expandedId), recent, msg ->
         AssetsUiState(
             overview = overview,
+            voucherSummary = voucherSummary,
             currencySymbol = prefs.currencySymbol,
             privacyMaskEnabled = prefs.privacyMaskEnabled,
             walletViewEnabled = prefs.assetsWalletViewEnabled,
@@ -82,6 +88,8 @@ class AssetsViewModel @Inject constructor(
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = AssetsUiState()
     )
+
+    private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     fun setExpandedAccount(accountId: Long?) {
         expandedAccountId.value = accountId

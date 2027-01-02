@@ -5,6 +5,7 @@ import com.dreamledger.app.domain.model.AccountType
 import com.dreamledger.app.domain.model.CategoryModel
 import com.dreamledger.app.domain.model.TransactionType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -214,4 +215,259 @@ class NaturalLanguageBillParserTest {
         assertEquals(1200000L, monthNoteRes.bills[0].amountCents)
         assertEquals("12月工资", monthNoteRes.bills[0].note)
     }
+
+    @Test
+    fun parsesTwoDigitAndCrossYearDatesOnNewYearsDayWithMultiClauseBatch() {
+        val newYearsDay2027 = LocalDateTime.of(2027, 1, 1, 3, 56)
+        val extendedAccounts = accounts + AccountModel(
+            6L, "农业银行", AccountType.BANK, 100000L, 0L, "landmark", 0xFF10B981L
+        )
+        val extendedCategories = categories + CategoryModel(
+            6L, "娱乐", TransactionType.EXPENSE, "gamepad", 0xFF8B5CF6L
+        )
+
+        val res = NaturalLanguageBillParser.parseBatch(
+            input = "26年12月31日，早餐买了一个肉包微信花了2元，买动车票微信花了9元，候补动车票取消了手续费收了2元，打车到车站微信花了5.15元，打车到科技园农行卡花了4.53元，但是优惠了1.88，朋友生日微信给他发了52买肯德基，网吧下午六小时券招商卡花了39.9，晚餐吃火锅微信花了66，买了两瓶饮料微信花了8.5，网吧通宵券微信花了39.9",
+            accounts = extendedAccounts,
+            categories = extendedCategories,
+            now = newYearsDay2027,
+            zoneId = zone
+        )
+        assertNull(res.errorMessage)
+        assertEquals(10, res.bills.size)
+
+        // Every single bill must land on 2026-12-31, NOT 2027-12-31, and none should falsely trigger voucher hoarding
+        res.bills.forEach { bill ->
+            val date = Instant.ofEpochMilli(bill.occurredAt).atZone(zone).toLocalDate()
+            assertEquals("Expected 2026-12-31 for ${bill.rawSegment}", LocalDate.of(2026, 12, 31), date)
+            assertEquals("Expected EXPENSE for ${bill.rawSegment}", TransactionType.EXPENSE, bill.type)
+            org.junit.Assert.assertFalse("On-the-spot voucher spend must stay normal expense: ${bill.rawSegment}", bill.saveAsVoucher)
+        }
+
+        // Discounted taxi ride: 4.53 - 1.88 = 2.65 (265 cents) on 农业银行
+        val discountedTaxi = res.bills[4]
+        assertEquals(265L, discountedTaxi.amountCents)
+        assertEquals("交通", discountedTaxi.categoryName)
+        assertEquals("农业银行", discountedTaxi.accountName)
+
+        // Outgoing gift ("给他发了52买肯德基") must be EXPENSE, not INCOME
+        val gift = res.bills[5]
+        assertEquals(TransactionType.EXPENSE, gift.type)
+        assertEquals(5200L, gift.amountCents)
+        assertEquals("餐饮", gift.categoryName)
+
+        // Net-cafe vouchers classify cleanly into 娱乐
+        assertEquals("娱乐", res.bills[6].categoryName)
+        assertEquals("招商储蓄卡", res.bills[6].accountName)
+        assertEquals(3990L, res.bills[6].amountCents)
+        assertEquals("娱乐", res.bills[9].categoryName)
+        assertEquals(3990L, res.bills[9].amountCents)
+
+        // Year-less "12月31日" entered on 2027-01-01 must also roll back to 2026-12-31
+        val bareMonthDay = NaturalLanguageBillParser.parseBatch(
+            input = "12月31日 午饭20",
+            accounts = extendedAccounts,
+            categories = extendedCategories,
+            now = newYearsDay2027,
+            zoneId = zone
+        )
+        assertEquals(1, bareMonthDay.bills.size)
+        assertEquals(
+            LocalDate.of(2026, 12, 31),
+            Instant.ofEpochMilli(bareMonthDay.bills[0].occurredAt).atZone(zone).toLocalDate()
+        )
+    }
+
+    @Test
+    fun parsesDiscountChannelsIntoStructuredNotesAndPreservesNetAmounts() {
+        val extendedAccounts = accounts + AccountModel(
+            6L, "农业银行", AccountType.BANK, 100000L, 0L, "landmark", 0xFF10B981L
+        )
+        val extendedCategories = categories + CategoryModel(
+            7L, "购物", TransactionType.EXPENSE, "shopping_bag", 0xFFEC4899L
+        )
+
+        // 1. Bank instant-rebate voucher (农行卡立减金)
+        val abc = NaturalLanguageBillParser.parseBatch(
+            input = "打车到动车站农行卡花了4.53元，农行卡立减金减了1.88",
+            accounts = extendedAccounts,
+            categories = extendedCategories,
+            now = now,
+            zoneId = zone
+        )
+        assertEquals(1, abc.bills.size)
+        assertEquals(265L, abc.bills[0].amountCents)
+        assertEquals("农业银行", abc.bills[0].accountName)
+        assertTrue("Expected 农行立减金 tag in note: ${abc.bills[0].note}", abc.bills[0].note.contains("农行立减金 -¥1.88"))
+
+        // 2. Inline Alipay Tap discount without comma (支付宝碰一下立减)
+        val alipayTap = NaturalLanguageBillParser.parseBatch(
+            input = "买饮料8.5元支付宝碰一下立减1.5元",
+            accounts = extendedAccounts,
+            categories = extendedCategories,
+            now = now,
+            zoneId = zone
+        )
+        assertEquals(1, alipayTap.bills.size)
+        assertEquals(700L, alipayTap.bills[0].amountCents)
+        assertEquals("支付宝", alipayTap.bills[0].accountName)
+        assertTrue("Expected 支付宝碰一下立减 tag in note: ${alipayTap.bills[0].note}", alipayTap.bills[0].note.contains("支付宝碰一下立减 -¥1.50"))
+
+        // 3. Stacked discounts (满减 + 国补)
+        val stacked = NaturalLanguageBillParser.parseBatch(
+            input = "淘宝买外套299元，满减30，再用国补优惠40",
+            accounts = extendedAccounts,
+            categories = extendedCategories,
+            now = now,
+            zoneId = zone
+        )
+        assertEquals(1, stacked.bills.size)
+        assertEquals(22900L, stacked.bills[0].amountCents)
+        assertTrue(stacked.bills[0].note.contains("满减 -¥30"))
+        assertTrue(stacked.bills[0].note.contains("国补 -¥40"))
+
+        // 4. WeChat voucher & UnionPay instant rebate
+        val wxAndUnion = NaturalLanguageBillParser.parseBatch(
+            input = "买咖啡25元，微信立减金抵扣5元，便利店买零食20元，云闪付立减3元",
+            accounts = extendedAccounts,
+            categories = extendedCategories,
+            now = now,
+            zoneId = zone
+        )
+        assertEquals(2, wxAndUnion.bills.size)
+        assertEquals(2000L, wxAndUnion.bills[0].amountCents)
+        assertTrue(wxAndUnion.bills[0].note.contains("微信立减金 -¥5"))
+        assertEquals(1700L, wxAndUnion.bills[1].amountCents)
+        assertTrue(wxAndUnion.bills[1].note.contains("云闪付立减 -¥3"))
+
+        // 5. Standalone post-purchase cashback stays INCOME
+        val cashback = NaturalLanguageBillParser.parseBatch(
+            input = "农行卡刷卡返现10元",
+            accounts = extendedAccounts,
+            categories = extendedCategories,
+            now = now,
+            zoneId = zone
+        )
+        assertEquals(1, cashback.bills.size)
+        assertEquals(TransactionType.INCOME, cashback.bills[0].type)
+        assertEquals(1000L, cashback.bills[0].amountCents)
+        assertEquals("农业银行", cashback.bills[0].accountName)
+    }
+
+    @Test
+    fun parsesExplicitVoucherHoardingAndMixedBatchesWithoutFalsePositives() {
+        val extendedAccounts = accounts + listOf(
+            AccountModel(6L, "农业银行", AccountType.BANK, 100000L, 0L, "landmark", 0xFF10B981L),
+            AccountModel(7L, "团购卡券", AccountType.PREPAID, 0L, 0L, "ticket", 0xFFF59E0BL)
+        )
+        val extendedCategories = categories + CategoryModel(
+            6L, "娱乐", TransactionType.EXPENSE, "gamepad", 0xFF8B5CF6L
+        )
+
+        // 1. Single voucher hoarding ("囤了张")
+        val single = NaturalLanguageBillParser.parseBatch(
+            input = "微信囤了张电影通宵券39.9",
+            accounts = extendedAccounts,
+            categories = extendedCategories,
+            now = now,
+            zoneId = zone
+        )
+        assertNull(single.errorMessage)
+        assertEquals(1, single.bills.size)
+        assertTrue(single.bills[0].saveAsVoucher)
+        assertEquals(1, single.bills[0].voucherCount)
+        assertEquals(3990L, single.bills[0].amountCents)
+        assertEquals("微信钱包", single.bills[0].accountName)
+        assertEquals("娱乐", single.bills[0].categoryName)
+        assertEquals("电影通宵券", single.bills[0].note)
+
+        // 2. Arabic multi-use punch card ("3次卡")
+        val punchCard = NaturalLanguageBillParser.parseBatch(
+            input = "农行囤咖啡3次卡99元",
+            accounts = extendedAccounts,
+            categories = extendedCategories,
+            now = now,
+            zoneId = zone
+        )
+        assertEquals(1, punchCard.bills.size)
+        assertTrue(punchCard.bills[0].saveAsVoucher)
+        assertEquals(3, punchCard.bills[0].voucherCount)
+        assertEquals(9900L, punchCard.bills[0].amountCents)
+        assertEquals("农业银行", punchCard.bills[0].accountName)
+        assertEquals("饮品", punchCard.bills[0].categoryName)
+        assertEquals("咖啡3次卡", punchCard.bills[0].note)
+
+        // 3. Explicit "放团购卡券" must NOT shadow the real payment account ("支付宝")
+        val explicitTarget = NaturalLanguageBillParser.parseBatch(
+            input = "支付宝买火锅团购券88放团购卡券",
+            accounts = extendedAccounts,
+            categories = extendedCategories,
+            now = now,
+            zoneId = zone
+        )
+        assertEquals(1, explicitTarget.bills.size)
+        assertTrue(explicitTarget.bills[0].saveAsVoucher)
+        assertEquals(1, explicitTarget.bills[0].voucherCount)
+        assertEquals(8800L, explicitTarget.bills[0].amountCents)
+        assertEquals("支付宝", explicitTarget.bills[0].accountName)
+        assertEquals("火锅团购券", explicitTarget.bills[0].note)
+
+        // 4. Comma-separated trailing hoarding tag ("，放卡券")
+        val trailingTag = NaturalLanguageBillParser.parseBatch(
+            input = "支付宝买火锅团购券88，放卡券",
+            accounts = extendedAccounts,
+            categories = extendedCategories,
+            now = now,
+            zoneId = zone
+        )
+        assertEquals(1, trailingTag.bills.size)
+        assertTrue(trailingTag.bills[0].saveAsVoucher)
+        assertEquals(8800L, trailingTag.bills[0].amountCents)
+        assertEquals("支付宝", trailingTag.bills[0].accountName)
+
+        // 5. Chinese numeral punch card ("十次卡")
+        val chinesePunchCard = NaturalLanguageBillParser.parseBatch(
+            input = "微信买咖啡十次卡180",
+            accounts = extendedAccounts,
+            categories = extendedCategories,
+            now = now,
+            zoneId = zone
+        )
+        assertEquals(1, chinesePunchCard.bills.size)
+        assertTrue(chinesePunchCard.bills[0].saveAsVoucher)
+        assertEquals(10, chinesePunchCard.bills[0].voucherCount)
+        assertEquals(18000L, chinesePunchCard.bills[0].amountCents)
+
+        // 6. Mixed batch: normal expense + hoarded 代金券 (must NOT be misclassified as a discount!) + normal expense
+        val mixed = NaturalLanguageBillParser.parseBatch(
+            input = "午饭微信25，农行囤两张火锅代金券176，打车12",
+            accounts = extendedAccounts,
+            categories = extendedCategories,
+            now = now,
+            zoneId = zone
+        )
+        assertEquals(3, mixed.bills.size)
+        assertFalse(mixed.bills[0].saveAsVoucher)
+        assertEquals(2500L, mixed.bills[0].amountCents)
+        assertTrue(mixed.bills[1].saveAsVoucher)
+        assertEquals(2, mixed.bills[1].voucherCount)
+        assertEquals(17600L, mixed.bills[1].amountCents)
+        assertEquals("农业银行", mixed.bills[1].accountName)
+        assertFalse(mixed.bills[2].saveAsVoucher)
+        assertEquals(1200L, mixed.bills[2].amountCents)
+
+        // 7. Non-hoarding voucher purchase stays normal expense by default (user can 1-tap toggle in UI)
+        val onSpot = NaturalLanguageBillParser.parseBatch(
+            input = "美团买火锅团购券88，网吧通宵券微信花了39.9",
+            accounts = extendedAccounts,
+            categories = extendedCategories,
+            now = now,
+            zoneId = zone
+        )
+        assertEquals(2, onSpot.bills.size)
+        assertFalse(onSpot.bills[0].saveAsVoucher)
+        assertFalse(onSpot.bills[1].saveAsVoucher)
+    }
 }
+
+

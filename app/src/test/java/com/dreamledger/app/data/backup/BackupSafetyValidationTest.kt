@@ -72,14 +72,25 @@ class BackupSafetyValidationTest {
         assertNull(preview.blockingReason)
         assertTrue(preview.requiresEmptyLedgerConfirm)
 
-        // Safety snapshot rollback should not require extra empty confirmation
+        // Even a 0-transaction safety snapshot must require explicit confirmation when overwriting a non-empty ledger
         val rollbackPreview = BackupValidator.inspectForRestore(
             rawJson = BackupSerializer.encode(zeroTxPayload),
             sourceLabel = "snapshot",
             currentSummary = currentNonEmpty,
             isSafetySnapshot = true
         )
-        assertFalse(rollbackPreview.requiresEmptyLedgerConfirm)
+        assertTrue(rollbackPreview.requiresEmptyLedgerConfirm)
+
+        val emptyCurrent = LedgerSummarySnapshot(
+            accountCount = 5,
+            categoryCount = 16,
+            transactionCount = 0,
+            latestOccurredAt = null,
+            nonZeroAccountCount = 0,
+            importBatchCount = 0
+        )
+        assertFalse(BackupValidator.shouldCreateSafetySnapshot(emptyCurrent))
+        assertTrue(BackupValidator.shouldCreateSafetySnapshot(currentNonEmpty))
     }
 
     @Test
@@ -321,4 +332,60 @@ class BackupSafetyValidationTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun validatesSchemaV3VouchersAndProtectsVoucherOnlyLedger() {
+        val v3Payload = BackupPayload(
+            schemaVersion = 3,
+            exportedAt = 1_766_000_000_000L,
+            accounts = listOf(
+                sampleAccount(1L),
+                sampleAccount(2L).copy(name = "团购卡券", type = "PREPAID", balanceCents = 8_800L)
+            ),
+            categories = listOf(sampleCategory(1L)),
+            transactions = emptyList(),
+            vouchers = listOf(
+                BackupVoucher(
+                    id = 1L,
+                    title = "火锅代金券",
+                    totalPaidCents = 8_800L,
+                    remainingCents = 8_800L,
+                    totalCount = 1,
+                    usedCount = 0,
+                    sourceAccountId = 1L,
+                    voucherAccountId = 2L,
+                    categoryId = 1L,
+                    purchasedAt = 1_766_000_000_000L,
+                    status = "ACTIVE"
+                ),
+                // Orphan voucher pointing to non-existent account must be safely dropped
+                BackupVoucher(
+                    id = 2L,
+                    title = "异常孤立券",
+                    totalPaidCents = 1_000L,
+                    remainingCents = 1_000L,
+                    voucherAccountId = 999L,
+                    purchasedAt = 1_766_000_000_000L
+                )
+            )
+        )
+        val encoded = BackupSerializer.encode(v3Payload)
+        val validated = BackupValidator.validateAndNormalize(BackupSerializer.decode(encoded))
+        assertEquals(1, validated.vouchers.size)
+        assertEquals("火锅代金券", validated.vouchers.single().title)
+        assertEquals(8_800L, validated.vouchers.single().remainingCents)
+
+        val voucherOnlySummary = LedgerSummarySnapshot(
+            accountCount = 2,
+            categoryCount = 1,
+            transactionCount = 0,
+            latestOccurredAt = null,
+            nonZeroAccountCount = 0,
+            importBatchCount = 0,
+            voucherCount = 1
+        )
+        assertTrue(voucherOnlySummary.hasDataToClear)
+        assertTrue(BackupValidator.shouldCreateSafetySnapshot(voucherOnlySummary))
+    }
 }
+

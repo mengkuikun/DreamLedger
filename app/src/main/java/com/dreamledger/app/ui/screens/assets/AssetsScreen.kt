@@ -93,6 +93,7 @@ fun AssetsScreen(
     onQuickTransfer: (Long?) -> Unit,
     onQuickExpenseFromAccount: (Long) -> Unit = {},
     onEditTransaction: (Long) -> Unit = {},
+    onOpenVouchers: () -> Unit = {},
     forceWalletPreviewForOnboarding: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -127,7 +128,7 @@ fun AssetsScreen(
             .background(MiuixTheme.colorScheme.surface)
             .statusBarsPadding()
     ) {
-        // Crisp top bar with Wallet/List switch, Quick Transfer, and Add Account
+        // Crisp top bar with Wallet/List switch, Vouchers, Quick Transfer, and Add Account
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -142,7 +143,10 @@ fun AssetsScreen(
                 fontWeight = FontWeight.Bold
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Box(
                     modifier = Modifier
                         .size(36.dp)
@@ -166,10 +170,41 @@ fun AssetsScreen(
                     modifier = Modifier
                         .clip(Capsule())
                         .background(MiuixTheme.colorScheme.surfaceContainer)
-                        .clickable { onQuickTransfer(null) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .clickable(onClick = onOpenVouchers)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(LucideR.drawable.lucide_ic_ticket),
+                        contentDescription = "团购卡券",
+                        tint = if (state.voucherSummary.expiringSoonCount > 0) {
+                            dreamColors.expense
+                        } else {
+                            Color(0xFFF59E0BL)
+                        },
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = if (state.voucherSummary.activeCount > 0) {
+                            "卡券 ${state.voucherSummary.activeCount}"
+                        } else {
+                            "卡券"
+                        },
+                        color = MiuixTheme.colorScheme.onSurface,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(Capsule())
+                        .background(MiuixTheme.colorScheme.surfaceContainer)
+                        .clickable { onQuickTransfer(null) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
                         painter = painterResource(LucideR.drawable.lucide_ic_arrow_left_right),
@@ -180,7 +215,7 @@ fun AssetsScreen(
                     Text(
                         text = "转账",
                         color = MiuixTheme.colorScheme.onSurface,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
                     )
                 }

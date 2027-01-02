@@ -76,6 +76,29 @@ class LedgerRepository @Inject constructor(
     fun observeCategories(): Flow<List<CategoryModel>> =
         categoryDao.observeAll().map { list -> list.map { it.toModel() } }
 
+    fun observeAllTransactions(): Flow<List<TransactionRecord>> = combine(
+        transactionDao.observeAll(),
+        accountDao.observeAll(),
+        categoryDao.observeAll()
+    ) { transactions, accounts, categories ->
+        val accountMap = accounts.associateBy({ it.id }, { it.toModel() })
+        val categoryMap = categories.associateBy({ it.id }, { it.toModel() })
+        transactions.mapNotNull { tx ->
+            val account = accountMap[tx.accountId] ?: return@mapNotNull null
+            TransactionRecord(
+                id = tx.id,
+                type = runCatching { TransactionType.valueOf(tx.type) }.getOrDefault(TransactionType.EXPENSE),
+                amountCents = tx.amountCents,
+                category = tx.categoryId?.let { categoryMap[it] },
+                account = account,
+                targetAccount = tx.targetAccountId?.let { accountMap[it] },
+                note = tx.note,
+                occurredAt = tx.occurredAt,
+                createdAt = tx.createdAt
+            )
+        }
+    }.flowOn(Dispatchers.Default)
+
     fun observeTransactionsBetween(
         startMillis: Long,
         endMillis: Long
@@ -151,6 +174,31 @@ class LedgerRepository @Inject constructor(
             .flowOn(Dispatchers.Default)
     }
 
+    fun observeCategoryDetailTransactions(
+        period: StatsPeriod,
+        year: Int,
+        month: Int,
+        type: TransactionType,
+        categoryId: Long
+    ): Flow<List<TransactionRecord>> {
+        val (start, end) = when (period) {
+            StatsPeriod.MONTH -> LedgerStatsCalculator.monthRangeMillis(year, month)
+            StatsPeriod.YEAR -> LedgerStatsCalculator.yearRangeMillis(year)
+        }
+        val isUncategorized = categoryId == LedgerStatsCalculator.UNCATEGORIZED_CATEGORY_ID
+        return observeTransactionsBetween(start, end)
+            .map { records ->
+                records.filter { record ->
+                    record.type == type && if (isUncategorized) {
+                        record.category == null
+                    } else {
+                        record.category?.id == categoryId
+                    }
+                }
+            }
+            .flowOn(Dispatchers.Default)
+    }
+
     suspend fun getTransactionById(id: Long): TransactionEntity? =
         transactionDao.getById(id)
 
@@ -184,7 +232,18 @@ class LedgerRepository @Inject constructor(
         occurredAt = occurredAt
     )
 
+    data class DeletedTransactionSnapshot(
+        val entity: TransactionEntity,
+        val affectedBalance: Boolean
+    )
+
     suspend fun deleteTransaction(id: Long) = coordinator.deleteTransaction(id)
+
+    suspend fun deleteTransactionWithSnapshot(id: Long): DeletedTransactionSnapshot? =
+        coordinator.deleteTransactionWithSnapshot(id)
+
+    suspend fun restoreDeletedTransaction(snapshot: DeletedTransactionSnapshot): Boolean =
+        coordinator.restoreDeletedTransaction(snapshot)
 
     suspend fun getAccountsSnapshot(): List<AccountModel> =
         accountDao.getAll().map { it.toModel() }
@@ -295,8 +354,9 @@ class LedgerRepository @Inject constructor(
 
     suspend fun deleteAccountIfUnused(accountId: Long): Boolean {
         return database.withTransaction {
-            val count = transactionDao.countForAccount(accountId)
-            if (count > 0) {
+            val txCount = transactionDao.countForAccount(accountId)
+            val voucherCount = database.voucherDao().countForAccount(accountId)
+            if (txCount > 0 || voucherCount > 0) {
                 false
             } else {
                 accountDao.deleteById(accountId)
@@ -415,13 +475,48 @@ internal class LedgerTransactionCoordinator(
     }
 
     suspend fun deleteTransaction(id: Long) {
+        deleteTransactionWithSnapshot(id)
+    }
+
+    suspend fun deleteTransactionWithSnapshot(id: Long): LedgerRepository.DeletedTransactionSnapshot? {
+        var snapshot: LedgerRepository.DeletedTransactionSnapshot? = null
         runInTransaction {
             val previous = transactionDao.getById(id) ?: return@runInTransaction
-            if (shouldAffectBalance(previous.importBatchId)) {
+            val affectsBalance = shouldAffectBalance(previous.importBatchId)
+            if (affectsBalance) {
                 applyBalanceImpact(previous, reverse = true)
             }
             transactionDao.deleteById(id)
+            snapshot = LedgerRepository.DeletedTransactionSnapshot(
+                entity = previous,
+                affectedBalance = affectsBalance
+            )
         }
+        return snapshot
+    }
+
+    suspend fun restoreDeletedTransaction(snapshot: LedgerRepository.DeletedTransactionSnapshot): Boolean {
+        var restored = false
+        runInTransaction {
+            val entity = snapshot.entity
+            if (accountDao.getById(entity.accountId) == null) return@runInTransaction
+            if (entity.type == TransactionType.TRANSFER.name) {
+                val targetId = entity.targetAccountId ?: return@runInTransaction
+                if (accountDao.getById(targetId) == null) return@runInTransaction
+            }
+            val batchId = entity.importBatchId
+            if (!batchId.isNullOrBlank() && batchId != DatabaseSeeder.DEMO_BATCH_ID) {
+                if (importBatchDao.getById(batchId) == null) return@runInTransaction
+            }
+            val insertedId = transactionDao.insertIgnore(entity)
+            if (insertedId != -1L) {
+                if (snapshot.affectedBalance) {
+                    applyBalanceImpact(entity, reverse = false)
+                }
+                restored = true
+            }
+        }
+        return restored
     }
 
     suspend fun importExternalBatch(

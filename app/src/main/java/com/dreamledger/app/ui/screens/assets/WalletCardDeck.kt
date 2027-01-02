@@ -90,6 +90,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val walletTxDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+private val walletTxCrossYearDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 
 private val WalletDeckSnapSpringSpec = spring<Float>(
     dampingRatio = 0.86f,
@@ -883,10 +884,14 @@ private fun ActiveAccountDetailPanel(
                         TransactionType.TRANSFER -> "${tx.account.name} → ${tx.targetAccount?.name ?: "目标"}"
                         else -> tx.category?.name ?: "未分类"
                     }
-                    val dateText = Instant.ofEpochMilli(tx.occurredAt)
+                    val currentYear = java.time.LocalDate.now().year
+                    val txDateTime = Instant.ofEpochMilli(tx.occurredAt)
                         .atZone(ZoneId.systemDefault())
                         .toLocalDateTime()
-                        .format(walletTxDateFormatter)
+                    val dateText = txDateTime.format(
+                        if (txDateTime.year != currentYear) walletTxCrossYearDateFormatter
+                        else walletTxDateFormatter
+                    )
                     val amtText = when {
                         privacyMaskEnabled -> "${currencySymbol}••"
                         tx.type == TransactionType.EXPENSE -> "-${MoneyFormatter.formatCents(tx.amountCents, currencySymbol)}"

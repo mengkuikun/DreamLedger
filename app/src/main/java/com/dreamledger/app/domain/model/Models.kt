@@ -12,6 +12,7 @@ enum class AccountType(val label: String, val isLiability: Boolean = false) {
     EWALLET("常用账户", isLiability = false),
     BANK("银行储蓄", isLiability = false),
     CASH("现金钱包", isLiability = false),
+    PREPAID("卡券储值", isLiability = false),
     CREDIT("信用账户", isLiability = true)
 }
 
@@ -222,3 +223,55 @@ data class UserPreferences(
     val autoCheckUpdatesEnabled: Boolean
         get() = autoUpdateCheckMode != AutoUpdateCheckMode.OFF
 }
+
+enum class VoucherStatus(val label: String) {
+    ACTIVE("待核销"),
+    USED_UP("已用完"),
+    REFUNDED("已退券"),
+    EXPIRED_LOST("已作废")
+}
+
+@Immutable
+data class VoucherModel(
+    val id: Long,
+    val title: String,
+    val totalPaidCents: Long,
+    val remainingCents: Long,
+    val totalCount: Int,
+    val usedCount: Int,
+    val sourceAccountId: Long?,
+    val sourceAccountName: String?,
+    val voucherAccountId: Long,
+    val voucherAccountName: String,
+    val categoryId: Long?,
+    val categoryName: String,
+    val categoryIconKey: String,
+    val categoryColorArgb: Long,
+    val purchasedAt: Long,
+    val expiresAt: Long?,
+    val status: VoucherStatus,
+    val purchaseTxId: Long?,
+    val note: String
+) {
+    val remainingCount: Int
+        get() = (totalCount - usedCount).coerceAtLeast(0)
+
+    /**
+     * Exact integer-cent default share for the next redemption:
+     * returns all remaining cents on the final punch so multi-use cards never drift by 1 cent.
+     */
+    val nextRedeemCents: Long
+        get() = when {
+            remainingCents <= 0L -> 0L
+            remainingCount <= 1 -> remainingCents
+            else -> (remainingCents / remainingCount).coerceAtLeast(1L)
+        }
+}
+
+@Immutable
+data class VoucherSummary(
+    val activeCount: Int = 0,
+    val totalRemainingCents: Long = 0L,
+    val expiringSoonCount: Int = 0
+)
+

@@ -34,6 +34,7 @@ object CategoryIconRegistry {
         "credit_card" -> LucideR.drawable.lucide_ic_credit_card
         "sparkles" -> LucideR.drawable.lucide_ic_sparkles
         "tags" -> LucideR.drawable.lucide_ic_tags
+        "ticket" -> LucideR.drawable.lucide_ic_ticket
         else -> LucideR.drawable.lucide_ic_receipt_text
     }
 
@@ -61,6 +62,7 @@ object CategoryIconRegistry {
         "landmark" to "银行",
         "credit_card" to "信用",
         "banknote" to "现金",
+        "ticket" to "卡券",
         "coins" to "理财"
     )
 

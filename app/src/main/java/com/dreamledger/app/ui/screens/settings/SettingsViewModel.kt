@@ -543,11 +543,12 @@ class SettingsViewModel @Inject constructor(
 
         viewModelScope.launch {
             backupRestoreFlow.update { it.copy(isRestoring = true, errorMessage = null) }
+            val hadCurrentData = preview.currentSummary.hasDataToClear
             runCatching {
                 val count = backupManager.importFromJson(
                     rawJson = preview.rawJson,
                     allowEmptyTransactions = allowEmptyTransactions,
-                    createSafetySnapshot = !preview.isSafetySnapshot
+                    createSafetySnapshot = true
                 )
                 if (current.fromWebDav) {
                     webDavRepository.markSyncedNow()
@@ -557,21 +558,24 @@ class SettingsViewModel @Inject constructor(
                 val snapshotMeta = backupManager.getSafetySnapshotMeta()
                 backupRestoreFlow.value = BackupRestoreUiState(safetySnapshot = snapshotMeta)
                 if (current.fromWebDav) {
+                    val snapNote = if (hadCurrentData) "（恢复前已本地留存安全快照）" else ""
                     webDavActionFlow.update {
                         it.copy(
                             isBusy = false,
-                            message = "已成功恢复 $count 笔账单（恢复前已本地留存安全快照）",
+                            message = "已成功恢复 $count 笔账单$snapNote",
                             isError = false
                         )
                     }
                     DreamLogger.i("WebDAV", "Restored cloud backup ($count tx)", alwaysRecord = true)
-                    bannerFlow.value = "云端备份恢复成功，共还原 $count 笔账单（已留存安全快照）"
+                    bannerFlow.value = "云端备份恢复成功，共还原 $count 笔账单$snapNote"
                 } else if (preview.isSafetySnapshot) {
+                    val swapNote = if (hadCurrentData) "（回滚前账本已反向存为新安全快照，可再次回滚撤回）" else ""
                     DreamLogger.i("Backup", "Rolled back safety snapshot ($count tx)", alwaysRecord = true)
-                    bannerFlow.value = "已从安全快照回滚账本，共还原 $count 笔账单"
+                    bannerFlow.value = "已从安全快照回滚账本，共还原 $count 笔账单$swapNote"
                 } else {
+                    val snapNote = if (hadCurrentData) "（已自动留存恢复前安全快照）" else ""
                     DreamLogger.i("Backup", "Restored local JSON backup ($count tx)", alwaysRecord = true)
-                    bannerFlow.value = "备份恢复成功，共还原 $count 笔账单（已自动留存恢复前安全快照）"
+                    bannerFlow.value = "备份恢复成功，共还原 $count 笔账单$snapNote"
                 }
                 onCompleted()
             }.onFailure { err ->

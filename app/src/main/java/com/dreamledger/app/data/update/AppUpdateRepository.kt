@@ -11,6 +11,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import org.xml.sax.Attributes
 import org.xml.sax.InputSource
@@ -24,6 +25,7 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+import javax.net.ssl.SSLException
 import javax.xml.parsers.SAXParserFactory
 import kotlin.coroutines.coroutineContext
 
@@ -337,6 +339,33 @@ object AppUpdateParser {
         return candidate.replace(Regex("""[^A-Za-z0-9._-]"""), "_")
     }
 
+    /**
+     * Maps raw OkHttp / JVM download exceptions into friendly Chinese guidance for the update dialog
+     * while preserving already-localized business/security messages.
+     */
+    fun describeDownloadError(error: Throwable): String {
+        if (error is SecurityException) {
+            return error.message?.takeIf { it.isNotBlank() }
+                ?: "安装包安全校验未通过，已拦截自动安装。"
+        }
+        val rawMsg = error.message.orEmpty()
+        if (rawMsg.any { it in '\u4E00'..'\u9FFF' }) {
+            return rawMsg
+        }
+        return when (error) {
+            is UnknownHostException ->
+                "无法解析 GitHub 下载地址，请检查网络或切换线路后重试。"
+            is SocketTimeoutException ->
+                "安装包下载超时，当前网络波动较大，请点击重试或改用浏览器下载。"
+            is SSLException ->
+                "下载安全连接握手失败，请检查网络/代理环境后重试，或改用浏览器下载。"
+            is IOException ->
+                "下载连接意外中断（网络波动或节点异常），请点击重试或改用浏览器下载。"
+            else ->
+                "下载或校验安装包失败，请点击重试或改用浏览器下载。"
+        }
+    }
+
     private fun pickApkAsset(assets: List<GitHubReleaseAssetDto>): GitHubReleaseAssetDto? {
         val apks = assets.filter {
             it.name.endsWith(".apk", ignoreCase = true) && it.browserDownloadUrl.isNotBlank()
@@ -366,11 +395,16 @@ class AppUpdateRepository @Inject constructor(
             .build()
     }
 
+    // Single-file APK streaming download intentionally uses HTTP/1.1 to avoid HTTP/2
+    // connection-preface / proxy-ALPN stalls ("Required SETTINGS preface not received")
+    // on GitHub CDN redirects over mobile/proxied networks.
     private val downloadClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
             .followRedirects(true)
+            .retryOnConnectionFailure(true)
             .build()
     }
 
@@ -603,112 +637,147 @@ class AppUpdateRepository @Inject constructor(
                 }
             }
 
-            if (tempFile.exists()) tempFile.delete()
+            var lastIoError: IOException? = null
+            var downloadedOutcome: ApkDownloadOutcome? = null
 
-            val request = Request.Builder()
-                .url(downloadUrl)
-                .header("User-Agent", userAgent)
-                .get()
-                .build()
-
-            downloadClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IOException("下载安装包失败（HTTP ${response.code}）")
+            for (attempt in 1..2) {
+                coroutineContext.ensureActive()
+                if (tempFile.exists()) tempFile.delete()
+                if (attempt > 1) {
+                    // Evict stale sockets so retry opens a fresh TCP connection / CDN edge
+                    runCatching { downloadClient.connectionPool.evictAll() }
+                    DreamLogger.w("Update", "Retrying APK download (attempt $attempt/2) after transient IO error", lastIoError)
                 }
 
-                val body = response.body
-                val contentLength = body.contentLength().takeIf { it > 0L } ?: release.apkSizeBytes
-                val digest = MessageDigest.getInstance("SHA-256")
-                var downloaded = 0L
-                var lastReportMs = 0L
+                try {
+                    val request = Request.Builder()
+                        .url(downloadUrl)
+                        .header("User-Agent", userAgent)
+                        .header("Connection", "close")
+                        .get()
+                        .build()
 
-                onProgress(
-                    ApkDownloadProgress(
-                        downloadedBytes = 0L,
-                        totalBytes = contentLength,
-                        phase = ApkDownloadPhase.DOWNLOADING
-                    )
-                )
+                    downloadClient.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            val code = response.code
+                            val msg = "下载安装包失败（HTTP $code）"
+                            // Do not retry client 4xx errors
+                            if (code in 400..499) {
+                                throw IllegalStateException(msg)
+                            }
+                            throw IOException(msg)
+                        }
 
-                body.byteStream().use { input ->
-                    tempFile.outputStream().use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            coroutineContext.ensureActive()
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            output.write(buffer, 0, read)
-                            digest.update(buffer, 0, read)
-                            downloaded += read
-                            val now = System.currentTimeMillis()
-                            if (now - lastReportMs >= 80L || (contentLength > 0L && downloaded >= contentLength)) {
-                                lastReportMs = now
-                                onProgress(
-                                    ApkDownloadProgress(
-                                        downloadedBytes = downloaded,
-                                        totalBytes = contentLength,
-                                        phase = ApkDownloadPhase.DOWNLOADING
-                                    )
-                                )
+                        val body = response.body
+                        val contentLength = body.contentLength().takeIf { it > 0L } ?: release.apkSizeBytes
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        var downloaded = 0L
+                        var lastReportMs = 0L
+
+                        onProgress(
+                            ApkDownloadProgress(
+                                downloadedBytes = 0L,
+                                totalBytes = contentLength,
+                                phase = ApkDownloadPhase.DOWNLOADING
+                            )
+                        )
+
+                        body.byteStream().use { input ->
+                            tempFile.outputStream().use { output ->
+                                val buffer = ByteArray(16 * 1024)
+                                while (true) {
+                                    coroutineContext.ensureActive()
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    output.write(buffer, 0, read)
+                                    digest.update(buffer, 0, read)
+                                    downloaded += read
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastReportMs >= 80L || (contentLength > 0L && downloaded >= contentLength)) {
+                                        lastReportMs = now
+                                        onProgress(
+                                            ApkDownloadProgress(
+                                                downloadedBytes = downloaded,
+                                                totalBytes = contentLength,
+                                                phase = ApkDownloadPhase.DOWNLOADING
+                                            )
+                                        )
+                                    }
+                                }
+                                output.flush()
                             }
                         }
-                        output.flush()
+
+                        onProgress(
+                            ApkDownloadProgress(
+                                downloadedBytes = downloaded,
+                                totalBytes = if (contentLength > 0L) contentLength else downloaded,
+                                phase = ApkDownloadPhase.VERIFYING
+                            )
+                        )
+
+                        val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                        try {
+                            AppUpdateParser.requireVerifiedSha256(actualSha, expectedSha)
+                        } catch (sec: SecurityException) {
+                            tempFile.delete()
+                            DreamLogger.e(
+                                "Update",
+                                "APK SHA-256 verification failed! expected=$expectedSha actual=$actualSha"
+                            )
+                            throw sec
+                        }
+
+                        // Clean up older cached APKs and move verified temp file into place
+                        updatesDir.listFiles()?.forEach { file ->
+                            if (file.name != tempFile.name && file.name != targetFile.name) {
+                                runCatching { file.delete() }
+                            }
+                        }
+                        if (targetFile.exists()) targetFile.delete()
+                        if (!tempFile.renameTo(targetFile)) {
+                            tempFile.copyTo(targetFile, overwrite = true)
+                            tempFile.delete()
+                        }
+
+                        DreamLogger.i(
+                            "Update",
+                            "Downloaded and SHA-256 verified APK ${targetFile.name} ($downloaded bytes, attempt=$attempt)",
+                            alwaysRecord = true
+                        )
+
+                        downloadedOutcome = ApkDownloadOutcome(
+                            apkFile = targetFile,
+                            actualSha256 = actualSha,
+                            sha256Verified = true
+                        )
                     }
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: SecurityException) {
+                    throw e
+                } catch (io: IOException) {
+                    runCatching { tempFile.delete() }
+                    lastIoError = io
+                    if (attempt >= 2) throw io
                 }
-
-                onProgress(
-                    ApkDownloadProgress(
-                        downloadedBytes = downloaded,
-                        totalBytes = if (contentLength > 0L) contentLength else downloaded,
-                        phase = ApkDownloadPhase.VERIFYING
-                    )
-                )
-
-                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-                try {
-                    AppUpdateParser.requireVerifiedSha256(actualSha, expectedSha)
-                } catch (sec: SecurityException) {
-                    tempFile.delete()
-                    DreamLogger.e(
-                        "Update",
-                        "APK SHA-256 verification failed! expected=$expectedSha actual=$actualSha"
-                    )
-                    throw sec
-                }
-
-                // Clean up older cached APKs and move verified temp file into place
-                updatesDir.listFiles()?.forEach { file ->
-                    if (file.name != tempFile.name && file.name != targetFile.name) {
-                        runCatching { file.delete() }
-                    }
-                }
-                if (targetFile.exists()) targetFile.delete()
-                if (!tempFile.renameTo(targetFile)) {
-                    tempFile.copyTo(targetFile, overwrite = true)
-                    tempFile.delete()
-                }
-
-                DreamLogger.i(
-                    "Update",
-                    "Downloaded and SHA-256 verified APK ${targetFile.name} ($downloaded bytes)",
-                    alwaysRecord = true
-                )
-
-                Result.success(
-                    ApkDownloadOutcome(
-                        apkFile = targetFile,
-                        actualSha256 = actualSha,
-                        sha256Verified = true
-                    )
-                )
             }
+
+            Result.success(
+                downloadedOutcome ?: throw (lastIoError ?: IOException("安装包下载未完成"))
+            )
         } catch (e: CancellationException) {
             runCatching { tempFile.delete() }
             throw e
+        } catch (e: SecurityException) {
+            runCatching { tempFile.delete() }
+            DreamLogger.e("Update", "APK download/verify blocked by security check", e)
+            Result.failure(e)
         } catch (e: Exception) {
             runCatching { tempFile.delete() }
             DreamLogger.e("Update", "APK download/verify failed", e)
-            Result.failure(e)
+            Result.failure(IOException(AppUpdateParser.describeDownloadError(e), e))
         }
     }
 

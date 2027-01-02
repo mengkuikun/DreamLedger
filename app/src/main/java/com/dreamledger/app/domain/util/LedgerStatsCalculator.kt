@@ -22,6 +22,7 @@ object LedgerStatsCalculator {
 
     private val dayKeyFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.US)
     private val displayDateFormatter = DateTimeFormatter.ofPattern("M月d日", Locale.CHINA)
+    private val displayYearDateFormatter = DateTimeFormatter.ofPattern("yyyy年M月d日", Locale.CHINA)
 
     private val chineseWeekDays = mapOf(
         1 to "周一",
@@ -41,6 +42,18 @@ object LedgerStatsCalculator {
         val ym = YearMonth.of(year, month)
         val start = ym.atDay(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
         val end = ym.plusMonths(1).atDay(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+        return start to end
+    }
+
+    fun lastMonthsRangeMillis(
+        monthCount: Int,
+        anchorMonth: YearMonth = YearMonth.now(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Pair<Long, Long> {
+        val safeCount = monthCount.coerceAtLeast(1)
+        val startYm = anchorMonth.minusMonths((safeCount - 1).toLong())
+        val start = startYm.atDay(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val end = anchorMonth.plusMonths(1).atDay(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
         return start to end
     }
 
@@ -79,7 +92,8 @@ object LedgerStatsCalculator {
 
     fun groupByDay(
         records: List<TransactionRecord>,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        referenceYear: Int = LocalDate.now(zoneId).year
     ): List<DailyTransactionGroup> {
         if (records.isEmpty()) return emptyList()
 
@@ -109,9 +123,14 @@ object LedgerStatsCalculator {
                     TransactionType.TRANSFER -> Unit
                 }
             }
+            val displayDate = if (date.year != referenceYear) {
+                date.format(displayYearDateFormatter)
+            } else {
+                date.format(displayDateFormatter)
+            }
             DailyTransactionGroup(
                 dayKey = key,
-                displayDate = date.format(displayDateFormatter),
+                displayDate = displayDate,
                 dayOfWeek = chineseWeekDays[date.dayOfWeek.value].orEmpty(),
                 expenseCents = expense,
                 incomeCents = income,
@@ -219,3 +238,39 @@ object LedgerStatsCalculator {
         )
     }
 }
+
+/**
+ * Pure math helper for optional logarithmic trend-chart scaling when a single large spike
+ * (e.g., rent/electronics purchase) crushes everyday spending curves flat against the x-axis.
+ * Uses `ln(1 + yuan / 10)` so small daily spending (¥10–¥200) expands smoothly while the
+ * peak remains highest and every axis tick maps accurately back to real currency amounts.
+ */
+object TrendChartScaleHelper {
+
+    private const val LOG_ANCHOR_YUAN = 10.0
+
+    fun hasExtremeOutlier(points: List<TrendPoint>): Boolean {
+        val nonZero = points.map { it.amountCents }.filter { it > 0L }.sorted()
+        if (nonZero.size < 3) return false
+        val maxCents = nonZero.last()
+        val medianCents = nonZero[(nonZero.size - 1) / 2]
+        return medianCents > 0L && maxCents >= 10_000L && maxCents >= medianCents * 4L
+    }
+
+    fun toChartValue(amountCents: Long, compressed: Boolean): Double {
+        val yuan = amountCents.coerceAtLeast(0L) / 100.0
+        if (!compressed) return yuan
+        return kotlin.math.ln(1.0 + yuan / LOG_ANCHOR_YUAN)
+    }
+
+    fun fromChartValueToCents(chartY: Double, compressed: Boolean): Long {
+        if (chartY <= 0.0) return 0L
+        if (!compressed) return kotlin.math.round(chartY * 100.0).toLong()
+        val realYuan = LOG_ANCHOR_YUAN * (kotlin.math.exp(chartY) - 1.0)
+        return when {
+            realYuan >= 10.0 -> kotlin.math.round(realYuan).toLong() * 100L
+            else -> kotlin.math.round(realYuan * 100.0).toLong()
+        }
+    }
+}
+

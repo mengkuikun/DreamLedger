@@ -5,7 +5,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.dreamledger.app.data.preferences.UserPreferencesRepository
 import com.dreamledger.app.data.repository.LedgerRepository
+import com.dreamledger.app.data.repository.VoucherRepository
 import com.dreamledger.app.domain.model.AccountModel
+import com.dreamledger.app.domain.model.AccountType
 import com.dreamledger.app.domain.model.CategoryModel
 import com.dreamledger.app.domain.model.TransactionType
 import com.dreamledger.app.domain.util.AmountExpressionEvaluator
@@ -67,6 +69,7 @@ data class RecordEditorUiState(
 @HiltViewModel
 class RecordEditorViewModel @Inject constructor(
     private val repository: LedgerRepository,
+    private val voucherRepository: VoucherRepository,
     preferencesRepository: UserPreferencesRepository
 ) : ViewModel() {
 
@@ -293,7 +296,9 @@ class RecordEditorViewModel @Inject constructor(
                             targetAccountName = targetAccount?.name,
                             note = draft.note.trim(),
                             occurredAt = draft.occurredAt,
-                            accountWarning = null
+                            accountWarning = null,
+                            saveAsVoucher = if (draft.type == TransactionType.EXPENSE) existing.saveAsVoucher else false,
+                            voucherCount = if (draft.type == TransactionType.EXPENSE) existing.voucherCount else 1
                         )
                     }
                 }
@@ -360,6 +365,36 @@ class RecordEditorViewModel @Inject constructor(
     fun removeNaturalBatchItem(itemId: String) {
         naturalBatchFlow.update { current ->
             current.copy(bills = current.bills.filterNot { it.id == itemId })
+        }
+    }
+
+    fun toggleNaturalBatchItemVoucher(itemId: String) {
+        val accounts = uiState.value.accounts
+        naturalBatchFlow.update { current ->
+            current.copy(
+                bills = current.bills.map { bill ->
+                    if (bill.id != itemId || bill.type != TransactionType.EXPENSE) {
+                        bill
+                    } else {
+                        val nextSaveAsVoucher = !bill.saveAsVoucher
+                        if (nextSaveAsVoucher) {
+                            val currentAcc = accounts.firstOrNull { it.id == bill.accountId }
+                            val fallbackAcc = if (currentAcc?.type == AccountType.PREPAID) {
+                                accounts.firstOrNull { it.type != AccountType.PREPAID }
+                            } else {
+                                null
+                            }
+                            bill.copy(
+                                saveAsVoucher = true,
+                                accountId = fallbackAcc?.id ?: bill.accountId,
+                                accountName = fallbackAcc?.name ?: bill.accountName
+                            )
+                        } else {
+                            bill.copy(saveAsVoucher = false)
+                        }
+                    }
+                }
+            )
         }
     }
 
@@ -436,16 +471,44 @@ class RecordEditorViewModel @Inject constructor(
         if (bills.isEmpty()) return
         viewModelScope.launch {
             runCatching {
-                repository.saveTransactionsBatch(bills)
-            }.onSuccess {
+                val (voucherBills, normalBills) = bills.partition {
+                    it.saveAsVoucher && it.type == TransactionType.EXPENSE
+                }
+                if (normalBills.isNotEmpty()) {
+                    repository.saveTransactionsBatch(normalBills)
+                }
+                if (voucherBills.isNotEmpty()) {
+                    val accounts = repository.getAccountsSnapshot()
+                    for (bill in voucherBills) {
+                        val resolvedSource = accounts.firstOrNull {
+                            it.id == bill.accountId && it.type != AccountType.PREPAID
+                        } ?: accounts.firstOrNull { it.type != AccountType.PREPAID }
+                        voucherRepository.createVoucher(
+                            title = bill.note.ifBlank { "${bill.categoryName}团购券" },
+                            totalPaidCents = bill.amountCents,
+                            totalCount = bill.voucherCount.coerceIn(1, 999),
+                            sourceAccountId = resolvedSource?.id,
+                            deductSourceAccount = resolvedSource != null,
+                            categoryId = bill.categoryId,
+                            purchasedAt = bill.occurredAt,
+                            expiresAt = null,
+                            note = ""
+                        )
+                    }
+                }
+                normalBills.size to voucherBills.size
+            }.onSuccess { (normalCount, voucherCount) ->
                 com.dreamledger.app.core.logging.DreamLogger.i(
                     "NaturalBill",
-                    "Saved ${bills.size} spoken bill(s)"
+                    "Saved $normalCount spoken bill(s) and $voucherCount voucher(s)"
                 )
                 naturalBatchFlow.value = NaturalBatchDraftState()
                 onSaved()
             }.onFailure { err ->
                 com.dreamledger.app.core.logging.DreamLogger.e("NaturalBill", "Batch save failed", err)
+                naturalBatchFlow.update {
+                    it.copy(errorMessage = err.message ?: "保存失败，请检查账户或金额后重试")
+                }
             }
         }
     }

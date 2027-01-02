@@ -10,6 +10,12 @@ import java.net.URLDecoder
 import java.time.LocalDateTime
 import java.time.ZoneId
 
+enum class DreamShortcutAction {
+    EXPENSE,
+    SPOKEN,
+    TRANSFER
+}
+
 /**
  * Parses standard external bookkeeping DeepLinks for AutoAccounting / Tasker / Shortcuts:
  *
@@ -19,10 +25,30 @@ import java.time.ZoneId
  *
  * 2) Spoken natural-language form:
  *    `dreamledger://add?text=昨天午饭用微信28.5`
+ *
+ * 3) Static Launcher App Shortcuts:
+ *    `dreamledger://shortcut?action=expense|spoken|transfer`
  */
 object DreamDeepLinkParser {
 
     private const val MAX_CENTS = 999_999_999_99L
+
+    fun parseShortcutAction(rawUri: String): DreamShortcutAction? {
+        val uri = runCatching { URI(rawUri.trim()) }.getOrNull() ?: return null
+        if (!uri.scheme.equals("dreamledger", ignoreCase = true) ||
+            !uri.host.equals("shortcut", ignoreCase = true)
+        ) {
+            return null
+        }
+        val params = parseQueryParams(uri.rawQuery.orEmpty())
+        val action = (params["action"] ?: uri.path.orEmpty().trim('/')).trim().lowercase()
+        return when (action) {
+            "expense", "add", "new" -> DreamShortcutAction.EXPENSE
+            "spoken", "voice", "natural", "quick" -> DreamShortcutAction.SPOKEN
+            "transfer" -> DreamShortcutAction.TRANSFER
+            else -> null
+        }
+    }
 
     fun parseUriString(
         rawUri: String,

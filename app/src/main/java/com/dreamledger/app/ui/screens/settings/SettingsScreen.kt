@@ -460,7 +460,7 @@ fun SettingsScreen(
                         )
                         ArrowPreference(
                             title = "导出 JSON 本地备份",
-                            summary = "完整导出账户、分类、账单、导入批次、商户规则与预算配置",
+                            summary = "完整导出账户、分类、账单、团购券、导入批次、商户规则与预算配置",
                             startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_archive) },
                             onClick = {
                                 exportLauncher.launch("DreamLedger_${LocalDate.now()}.json")
@@ -473,7 +473,7 @@ fun SettingsScreen(
                         )
                         ArrowPreference(
                             title = "从 JSON 备份恢复",
-                            summary = "预览对比后导入备份文件（兼容 v1 / v2，覆盖前自动留存安全快照）",
+                            summary = "预览对比后导入备份文件（兼容 v1 / v2 / v3，覆盖前自动留存安全快照）",
                             startAction = { SettingsLeadingIcon(com.dreamledger.app.R.drawable.ic_pref_settings_backup_restore) },
                             onClick = {
                                 importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
@@ -481,18 +481,23 @@ fun SettingsScreen(
                         )
                         val snapshotMeta = state.backupRestore.safetySnapshot
                         if (snapshotMeta != null) {
+                            val isZeroTxSnapshot = snapshotMeta.transactionCount == 0
                             HorizontalDivider(
                                 modifier = Modifier.padding(horizontal = 16.dp),
                                 thickness = 0.6.dp,
                                 color = MiuixTheme.colorScheme.dividerLine
                             )
                             ArrowPreference(
-                                title = "回滚最近安全快照",
-                                summary = "保存于 ${formatBackupDateTime(snapshotMeta.savedAtMs)} · ${snapshotMeta.accountCount} 账户 / ${snapshotMeta.transactionCount} 笔流水",
+                                title = if (isZeroTxSnapshot) "回滚安全快照（0 笔空账本）" else "回滚最近安全快照",
+                                summary = if (isZeroTxSnapshot) {
+                                    "保存于 ${formatBackupDateTime(snapshotMeta.savedAtMs)} · 含 0 笔流水，回滚将清空当前流水（可点入删除）"
+                                } else {
+                                    "保存于 ${formatBackupDateTime(snapshotMeta.savedAtMs)} · ${snapshotMeta.accountCount} 账户 / ${snapshotMeta.transactionCount} 笔流水"
+                                },
                                 startAction = {
                                     SettingsLeadingIcon(
                                         iconRes = com.dreamledger.app.R.drawable.ic_pref_undo,
-                                        tint = MiuixTheme.colorScheme.primary
+                                        tint = if (isZeroTxSnapshot) dreamColors.expense else MiuixTheme.colorScheme.primary
                                     )
                                 },
                                 onClick = viewModel::prepareSafetySnapshotRollback

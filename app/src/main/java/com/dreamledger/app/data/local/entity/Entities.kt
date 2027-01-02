@@ -129,3 +129,29 @@ data class MerchantRuleEntity(
     val accountId: Long? = null,
     val updatedAt: Long
 )
+
+@Entity(
+    tableName = "vouchers",
+    indices = [
+        Index(value = ["status", "expiresAt"]),
+        Index(value = ["voucherAccountId"])
+    ]
+)
+data class VoucherEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val title: String,
+    val totalPaidCents: Long,
+    val remainingCents: Long,
+    val totalCount: Int = 1,
+    val usedCount: Int = 0,
+    val sourceAccountId: Long? = null,
+    val voucherAccountId: Long,
+    val categoryId: Long? = null,
+    val purchasedAt: Long,
+    val expiresAt: Long? = null,
+    val status: String = "ACTIVE",
+    val purchaseTxId: Long? = null,
+    val note: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+

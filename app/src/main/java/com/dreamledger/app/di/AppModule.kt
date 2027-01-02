@@ -27,7 +27,11 @@ object AppModule {
         DreamDatabase::class.java,
         "dream_ledger.db"
     )
-        .addMigrations(DreamDatabase.MIGRATION_1_2, DreamDatabase.MIGRATION_2_3)
+        .addMigrations(
+            DreamDatabase.MIGRATION_1_2,
+            DreamDatabase.MIGRATION_2_3,
+            DreamDatabase.MIGRATION_3_4
+        )
         .build()
 
     @Provides
